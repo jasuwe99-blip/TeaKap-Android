@@ -72,30 +72,63 @@ public class MainActivity extends Activity {
         d.show();
     }
     void editFee(Order o){EditText e=new EditText(this);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);e.setText(String.format(Locale.US,"%.2f",o.fee/100.0));e.setSelectAllOnFocus(true);AlertDialog d=new AlertDialog.Builder(this).setTitle("Delivery fee (₱)").setMessage("Enter 0 for free delivery.").setView(e).setNegativeButton("Cancel",(a,b)->details(o)).setPositiveButton("Save",null).create();d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{try{BigDecimal n=new BigDecimal(e.getText().toString());if(n.signum()<0||n.compareTo(new BigDecimal("999999"))>0)throw new Exception();o.fee=n.movePointRight(2).longValueExact();d.dismiss();render();details(o);}catch(Exception ex){e.setError("Enter a valid non-negative amount (up to 2 decimals)");}}));d.show();}
-    String receiptText(Order o){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);f.setTimeZone(TimeZone.getTimeZone("Asia/Manila"));return "TEAKAP MILKTEA BAR CO.\nMabalacat, Pampanga\n--------------------------------\nReceipt No.: "+code(o)+"\nDate: "+f.format(new Date(o.created))+"\nCustomer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery Address:\nSample address, Mabalacat\n--------------------------------\nStrawberry & Cream\n1 x 90.00                 90.00\nB1G1 Milktea + CC\n1 x 150.00               150.00\nSiomai\n1 x 50.00                 50.00\nFrench Fries\n1 x 60.00                 60.00\n--------------------------------\nSubtotal: "+money(o.subtotal)+"\n"+(o.fee>0?"Delivery Fee: "+money(o.fee)+"\n":"")+"TOTAL: "+money(o.total())+"\nPayment: Cash on Delivery\nStatus: "+(o.paid?"Paid":"Unpaid")+"\n--------------------------------\nThank you po!\nFollow our Facebook Page:\nTeakap Mabalacat\nSAMPLE RECEIPT - DEMO ONLY\n";}
+    String receiptText(Order o){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);f.setTimeZone(TimeZone.getTimeZone("Asia/Manila"));return "TEAKAP MILKTEA BAR CO.\nMabalacat, Pampanga\n--------------------------------\nReceipt No.: "+code(o)+"\nDate: "+f.format(new Date(o.created))+"\nCustomer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery Address:\nSample address, Mabalacat\n--------------------------------\nTOP TOTAL: "+money(o.total())+"\nTotal\n--------------------------------\nStrawberry & Cream\n1 x 90.00                 90.00\nB1G1 Milktea + CC\n1 x 150.00               150.00\nSiomai\n1 x 50.00                 50.00\nFrench Fries\n1 x 60.00                 60.00\n--------------------------------\nSubtotal: "+money(o.subtotal)+"\n"+(o.fee>0?"Delivery Fee: "+money(o.fee)+"\n":"")+"TOTAL: "+money(o.total())+"\nPayment: Cash on Delivery\nStatus: "+(o.paid?"Paid":"Unpaid")+"\n--------------------------------\nThank you po!\nFollow our Facebook Page:\nTeakap Mabalacat\nSAMPLE RECEIPT - DEMO ONLY\n";}
     void receipt(Order o){ScrollView s=new ScrollView(this);ImageView t=new ImageView(this);t.setAdjustViewBounds(true);t.setScaleType(ImageView.ScaleType.FIT_CENTER);t.setImageBitmap(receiptBitmap(receiptText(o)));s.addView(t,new ScrollView.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("Receipt preview · 57 mm roll").setView(s).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->print(receiptText(o))).show();}
     void showSales(){long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
     void showHistory(){label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
-    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");stopTone();}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);btn(content,"Receipt text size: "+printSizeName(),()->choosePrintSize(),false);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
+    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");stopTone();}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\nTOP TOTAL: ₱90.00\nTotal\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
     boolean bluetoothPermission(){if(Build.VERSION.SDK_INT>=31&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},19);return false;}return true;}
     void choosePrinter(){if(!bluetoothPermission())return;BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled()){toast("Enable Bluetooth and pair your printer in Android settings first.");return;}ArrayList<BluetoothDevice> ds=new ArrayList<>(a.getBondedDevices());if(ds.isEmpty()){toast("Pair your printer in Android Bluetooth settings first.");return;}String[] labels=new String[ds.size()];for(int i=0;i<ds.size();i++)labels[i]=ds.get(i).getName()+"\n"+ds.get(i).getAddress();new AlertDialog.Builder(this).setTitle("Select paired printer").setItems(labels,(d,i)->{printer=ds.get(i).getAddress();prefs.edit().putString("printer",printer).apply();render();}).show();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==19&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)choosePrinter();}
     void print(String message){if(!bluetoothPermission())return;if(printer.isEmpty()){toast("Select a paired printer in Settings first.");return;}String address=printer;new Thread(()->{try{BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled())throw new IOException("Bluetooth disabled");BluetoothDevice device=a.getRemoteDevice(address);UUID spp=UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");try(BluetoothSocket socket=device.createRfcommSocketToServiceRecord(spp)){socket.connect();OutputStream stream=socket.getOutputStream();stream.write(new byte[]{27,64});stream.write(raster(message));stream.write(new byte[]{10,10,10});stream.flush();}runOnUiThread(()->toast("Print data sent. Check printer output."));}catch(Exception e){runOnUiThread(()->toast("Print failed: "+e.getMessage()));}}).start();}
-    int printSize(){int n=prefs.getInt("receipt_text_size",24);return n==20||n==28?n:24;}
-    String printSizeName(){int n=printSize();return n==20?"Normal":n==28?"Extra large":"Large";}
-    void choosePrintSize(){String[] sizes={"Normal","Large (recommended)","Extra large"};int[] values={20,24,28};int n=printSize();new AlertDialog.Builder(this).setTitle("Receipt text size").setSingleChoiceItems(sizes,n==20?0:n==28?2:1,(d,i)->{prefs.edit().putInt("receipt_text_size",values[i]).apply();d.dismiss();render();}).setNegativeButton("Cancel",null).show();}
+    int printSize(){return Math.max(16,Math.min(32,prefs.getInt("receipt_text_size",24)));}
+    void addPrintSizeSlider(LinearLayout parent){
+        gap(parent,10);
+        TextView sizeLabel=text("Receipt text size: "+printSize(),16,INK,true);add(parent,sizeLabel);
+        SeekBar sizeSlider=new SeekBar(this);sizeSlider.setMax(16);sizeSlider.setProgress(printSize()-16);
+        sizeSlider.setContentDescription("Receipt text size");add(parent,sizeSlider);
+        LinearLayout ends=row();TextView small=text("Small",13,GRAY,false),large=text("Large",13,GRAY,false);
+        ends.addView(small,new LinearLayout.LayoutParams(0,-2,1));ends.addView(large);add(parent,ends);
+        TextView sample=text("Tea Kap   ₱350.00",printSize(),INK,true);sample.setGravity(Gravity.CENTER);add(parent,sample);
+        sizeSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar bar){}
+            public void onStopTrackingTouch(SeekBar bar){}
+            public void onProgressChanged(SeekBar bar,int progress,boolean fromUser){
+                if(fromUser){int value=16+progress;prefs.edit().putInt("receipt_text_size",value).apply();sizeLabel.setText("Receipt text size: "+value);sample.setTextSize(value);}
+            }
+        });
+        btn(parent,"Preview Receipt Size",()->receipt(new Order()),false);
+        gap(parent,8);
+    }
+    void receiptPaint(Paint p,int style,int size){
+        boolean bold=style==1||style==2||style==5;
+        p.setTypeface(Typeface.create("sans-serif",bold?Typeface.BOLD:Typeface.NORMAL));
+        p.setFakeBoldText(bold);
+        p.setTextSize(size+(style==5?14:style==1||style==2?4:0));
+    }
+    int receiptLineHeight(Paint p,int style,int size){
+        if(style==3)return 14;
+        receiptPaint(p,style,size);
+        return (int)Math.ceil(p.descent()-p.ascent())+7;
+    }
     Bitmap receiptBitmap(String message){
-        final int width=384, margin=8, usable=width-2*margin, size=printSize();
+        final int width=384,margin=8,usable=width-2*margin,size=printSize();
         ArrayList<String> lines=new ArrayList<>();ArrayList<Integer> styles=new ArrayList<>();
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.BLACK);
         String[] original=message.split("\n",-1);
         for(int i=0;i<original.length;i++){
             String line=original[i];if(i==original.length-1&&line.isEmpty())continue;
             if(line.matches("-{8,}")){lines.add("");styles.add(3);continue;}
-            int style=i==0?1:line.startsWith("TOTAL:")?2:0;
-            p.setTypeface(Typeface.create("monospace",style==0?Typeface.NORMAL:Typeface.BOLD));
-            p.setTextSize(size+(style==0?0:4));
-            if(line.matches("^\\d+ x .*\\s{2,}\\S+$")){
+            int style=i==0?1:line.startsWith("TOP TOTAL: ")?5:line.startsWith("TOTAL: ")?2:line.equals("Total")?6:0;
+            if(style==5)line=line.substring("TOP TOTAL: ".length());
+            if(style==2)line="Total\t"+line.substring("TOTAL: ".length());
+            receiptPaint(p,style,size);
+            if(style==2){
+                String[] pair=line.split("\t",2);
+                if(p.measureText(pair[0])+p.measureText(pair[1])+12<=usable){lines.add(line);styles.add(2);continue;}
+                lines.add(pair[0]);styles.add(1);line=pair[1];style=5;receiptPaint(p,style,size);
+            }
+            if(style==0&&line.matches("^\\d+ x .*\\s{2,}\\S+$")){
                 String[] parts=line.trim().split("\\s{2,}");
                 if(parts.length==2&&p.measureText(parts[0])+p.measureText(parts[1])+12<=usable){lines.add(parts[0]+"\t"+parts[1]);styles.add(4);continue;}
                 line=line.replaceAll("\\s{2,}"," ");
@@ -108,19 +141,22 @@ public class MainActivity extends Activity {
             }
             lines.add(line);styles.add(style);
         }
-        int h=16;for(int style:styles)h+=style==3?14:size+(style==1||style==2?12:8);
-        Bitmap b=Bitmap.createBitmap(width,h,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);c.drawColor(Color.WHITE);int y=8;
+        int h=16;for(int style:styles)h+=receiptLineHeight(p,style,size);
+        Bitmap bitmap=Bitmap.createBitmap(width,h,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(bitmap);canvas.drawColor(Color.WHITE);int y=8;
         for(int i=0;i<lines.size();i++){
             String line=lines.get(i);int style=styles.get(i);
-            if(style==3){p.setStrokeWidth(2);c.drawLine(margin,y+6,width-margin,y+6,p);y+=14;continue;}
-            p.setTypeface(Typeface.create("monospace",style==1||style==2?Typeface.BOLD:Typeface.NORMAL));
-            p.setTextSize(size+(style==1||style==2?4:0));
-            float baseline=y-p.ascent();
-            if(style==4){String[] pair=line.split("\t",2);c.drawText(pair[0],margin,baseline,p);c.drawText(pair[1],width-margin-p.measureText(pair[1]),baseline,p);}
-            else c.drawText(line,style==1?Math.max(margin,(width-p.measureText(line))/2):margin,baseline,p);
-            y+=size+(style==1||style==2?12:8);
+            if(style==3){p.setStrokeWidth(2);canvas.drawLine(margin,y+6,width-margin,y+6,p);y+=14;continue;}
+            receiptPaint(p,style,size);float baseline=y-p.ascent();
+            if((style==2||style==4)&&line.contains("\t")){
+                String[] pair=line.split("\t",2);canvas.drawText(pair[0],margin,baseline,p);canvas.drawText(pair[1],width-margin-p.measureText(pair[1]),baseline,p);
+            }else{
+                float x=style==1||style==5||style==6?Math.max(margin,(width-p.measureText(line))/2):margin;
+                canvas.drawText(line,x,baseline,p);
+            }
+            y+=receiptLineHeight(p,style,size);
         }
-        return b;
+        return bitmap;
     }
     byte[] raster(String message)throws IOException{
         Bitmap b=receiptBitmap(message);int width=b.getWidth(),h=b.getHeight(),bytes=width/8;
