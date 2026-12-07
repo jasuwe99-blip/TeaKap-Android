@@ -1,5 +1,10 @@
 name: Build Tea Kap demo APK
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
 jobs:
   build:
     runs-on: ubuntu-latest
