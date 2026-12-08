@@ -15,6 +15,10 @@ import java.io.*;
 import java.math.BigDecimal;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.net.URL;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     final int GREEN=0xff008f55, INK=0xff17251e, GRAY=0xff65716b, WHITE=0xffffffff;
@@ -27,10 +31,165 @@ public class MainActivity extends Activity {
     static final int PICK_ALARM_MP3=42;
     static final long MAX_ALARM_BYTES=20L*1024*1024;
     boolean customSoundFailed=false, importingSound=false;
+    // Live preview uses the same authenticated API as the owner website.
+    // Do not persist owner PINs or put a service-role key into the APK.
+    static final String CLOUD_URL="https://jfmxqokkzyrthtpxgakl.supabase.co/functions/v1/teakap-api";
+    boolean liveMode=false, cloudBusy=false, cloudFresh=false;
+    String cloudToken="", cloudKey="", cloudMessage="Not connected";
+    JSONArray liveOrders=new JSONArray();
+    int cloudEpoch=0;
+    final Runnable cloudPoll=new Runnable(){public void run(){
+        if(liveMode&&!cloudToken.isEmpty()&&!cloudBusy)refreshCloud();
+        handler.postDelayed(this,5000);
+    }};
+    boolean isPublicKey(String key){
+        if(key.startsWith("sb_publishable_"))return true;
+        try{
+            String[] parts=key.split("\\.");
+            if(parts.length!=3)return false;
+            JSONObject payload=new JSONObject(new String(android.util.Base64.decode(parts[1],android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP|android.util.Base64.NO_PADDING),StandardCharsets.UTF_8));
+            return "anon".equals(payload.optString("role"))&&"jfmxqokkzyrthtpxgakl".equals(payload.optString("ref"));
+        }catch(Exception ignored){return false;}
+    }
+    JSONObject cloudCall(String key,JSONObject request)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(CLOUD_URL).openConnection();
+        try{
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(12000);
+            c.setRequestMethod("POST");c.setDoOutput(true);
+            c.setRequestProperty("Content-Type","application/json");
+            c.setRequestProperty("apikey",key);
+            c.setRequestProperty("Authorization","Bearer "+key);
+            try(OutputStream out=c.getOutputStream()){out.write(request.toString().getBytes(StandardCharsets.UTF_8));}
+            int status=c.getResponseCode();
+            if(status<200||status>=300)throw new IOException("Website API returned HTTP "+status);
+            ByteArrayOutputStream buffer=new ByteArrayOutputStream();
+            try(InputStream in=c.getInputStream()){byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))!=-1){if(buffer.size()+n>8*1024*1024)throw new IOException("Response too large");buffer.write(bytes,0,n);}}
+            JSONObject result=new JSONObject(new String(buffer.toByteArray(),StandardCharsets.UTF_8));
+            if(!result.optBoolean("success",false)||result.has("error"))throw new IOException("Website rejected the request");
+            return result;
+        }finally{c.disconnect();}
+    }
+    void connectWebsite(){
+        if(cloudBusy){toast("A website request is in progress.");return;}
+        LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        EditText key=new EditText(this);key.setHint("Supabase public anon key");key.setText(cloudKey);key.setSingleLine(true);
+        EditText user=new EditText(this);user.setHint("Owner or staff username");user.setSingleLine(true);
+        EditText pin=new EditText(this);pin.setHint("PIN");pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        label(form,"Connect privately using your existing website account. PIN is not saved.",14,GRAY,false);
+        add(form,key);add(form,user);add(form,pin);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Connect to Tea Kap website").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Connect",null).create();
+        d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{
+            final String k=key.getText().toString().trim(),u=user.getText().toString().trim(),p=pin.getText().toString();
+            if(!isPublicKey(k)){key.setError("Use the public anon key from your Tea Kap project, never a service-role or secret key.");return;}
+            if(u.isEmpty()||p.isEmpty()){toast("Enter your website username and PIN.");return;}
+            pin.setText("");d.dismiss();cloudBusy=true;
+            final int epoch=++cloudEpoch;
+            new Thread(()->{
+                try{
+                    JSONObject result=cloudCall(k,new JSONObject().put("action","login").put("username",u).put("pin",p));
+                    String role=result.optString("role"),token=result.optString("token",result.optString("session_token"));
+                    if(!("owner".equals(role)||"staff".equals(role))||token.trim().isEmpty())throw new IOException("Authorized session missing");
+                    JSONArray rows=cloudCall(k,new JSONObject().put("action","get_orders").put("token",token)).getJSONArray("data");
+                    validateOrders(rows);
+                    runOnUiThread(()->{
+                        if(isDestroyed()||epoch!=cloudEpoch)return;
+                        cloudBusy=false;cloudToken=token;cloudKey=k;liveMode=true;cloudFresh=true;liveOrders=rows;orders.clear();testUntil=0;stopTone();
+                        prefs.edit().putBoolean("live_mode",true).putString("cloud_anon_key",k).apply();
+                        cloudMessage="Connected • read-only order preview";screen="Orders";tab=0;render();toast("Website connection verified.");
+                    });
+                }catch(Exception e){runOnUiThread(()->{if(isDestroyed()||epoch!=cloudEpoch)return;cloudBusy=false;toast("Connection failed. Check your public key, account and internet.");});}
+            }).start();
+        }));d.show();
+    }
+    void validateOrders(JSONArray rows)throws JSONException{
+        for(int i=0;i<rows.length();i++){
+            JSONObject o=rows.getJSONObject(i);
+            if(first(o,"id","order_id").isEmpty()||first(o,"status","order_status").isEmpty())throw new JSONException("Unexpected order data");
+        }
+    }
+    String first(JSONObject o,String... keys){
+        for(String k:keys)if(o.has(k)&&!o.isNull(k)){String v=o.optString(k,"");if(!v.isEmpty())return v;}
+        return "";
+    }
+    String display(JSONObject o,String... keys){String v=first(o,keys);return v.isEmpty()?"Not provided":v;}
+    String peso(JSONObject o,String... keys){
+        try{return "₱"+new BigDecimal(first(o,keys)).setScale(2,java.math.RoundingMode.HALF_UP).toPlainString();}
+        catch(Exception e){return "Not provided";}
+    }
+    String liveStatus(JSONObject o){return first(o,"status","order_status").toLowerCase(Locale.ROOT);}
+    int liveTab(JSONObject o){
+        String status=liveStatus(o);
+        if(status.equals("pending")||status.equals("new"))return 0;
+        if(status.equals("accepted")||status.equals("preparing"))return 1;
+        if(status.equals("ready")||status.equals("out_for_delivery"))return 2;
+        if(status.equals("completed")||status.equals("delivered"))return 3;
+        return -1;
+    }
+    boolean hasLivePending(){
+        if(!liveMode||cloudToken.isEmpty())return false;
+        for(int i=0;i<liveOrders.length();i++){JSONObject o=liveOrders.optJSONObject(i);if(o!=null&&liveTab(o)==0)return true;}
+        return false;
+    }
+    void refreshCloud(){
+        final int epoch=cloudEpoch;final String k=cloudKey,t=cloudToken;cloudBusy=true;
+        new Thread(()->{
+            try{
+                JSONArray rows=cloudCall(k,new JSONObject().put("action","get_orders").put("token",t)).getJSONArray("data");validateOrders(rows);
+                runOnUiThread(()->{
+                    if(isDestroyed()||epoch!=cloudEpoch)return;
+                    boolean changed=!rows.toString().equals(liveOrders.toString())||!cloudFresh;
+                    liveOrders=rows;cloudBusy=false;cloudFresh=true;cloudMessage="Connected • read-only order preview";
+                    if(changed&&(screen.equals("Orders")||screen.equals("History")))render();
+                });
+            }catch(Exception e){runOnUiThread(()->{
+                if(isDestroyed()||epoch!=cloudEpoch)return;
+                boolean wasFresh=cloudFresh;cloudBusy=false;cloudFresh=false;cloudMessage="Sync failed • reconnect in Settings";
+                if(wasFresh&&(screen.equals("Orders")||screen.equals("History")))render();
+            });}
+        }).start();
+    }
+    void disconnectWebsite(){
+        cloudEpoch++;cloudToken="";cloudBusy=false;cloudFresh=false;liveOrders=new JSONArray();cloudMessage="Not connected";testUntil=0;stopTone();render();
+    }
+    void showLiveOrders(boolean history){
+        if(cloudToken.isEmpty()){label(content,"Website is not connected",18,INK,true);gap(content,8);btn(content,"Connect website",()->connectWebsite(),true);return;}
+        label(content,cloudFresh?"Live order preview":"Last received orders • sync failed",14,GRAY,true);
+        gap(content,12);boolean found=false;
+        for(int i=0;i<liveOrders.length();i++){
+            JSONObject o=liveOrders.optJSONObject(i);if(o==null)continue;
+            int n=liveTab(o);
+            if(history?n!=3:(n!=tab&&!(n<0&&tab==0)))continue;
+            found=true;
+            LinearLayout card=vertical();card.setPadding(dp(16),dp(16),dp(16),dp(12));card.setBackground(bg(0xfff2f6f3,14));
+            label(card,display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
+            gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
+            label(card,display(o,"payment_method")+" · "+display(o,"payment_status"),14,GRAY,false);
+            btn(card,"View Order",()->liveDetails(o),false);add(content,card);gap(content,12);
+        }
+        if(!found)label(content,"No orders in this section",16,GRAY,false);
+    }
+    void liveDetails(JSONObject o){
+        LinearLayout body=vertical();body.setPadding(dp(20),dp(12),dp(20),dp(12));
+        label(body,"Customer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+"\nDelivery address: "+display(o,"delivery_address")+"\nPayment: "+display(o,"payment_method")+" · "+display(o,"payment_status"),15,INK,false);
+        if(!first(o,"gps_latitude").isEmpty()&&!first(o,"gps_longitude").isEmpty())label(body,"GPS: "+first(o,"gps_latitude")+", "+first(o,"gps_longitude"),14,GRAY,false);
+        gap(body,12);JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
+        if(items!=null){for(int i=0;i<items.length();i++){JSONObject item=items.optJSONObject(i);if(item!=null)label(body,display(item,"quantity","qty")+" × "+display(item,"product_name","name")+"  "+peso(item,"unit_price"),15,INK,false);}}
+        else label(body,"Order items not included in API response.",14,GRAY,false);
+        gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
+        gap(body,8);label(body,"Read-only preview. Process this order on the owner website until live actions are verified.",14,GRAY,false);
+        ScrollView sv=new ScrollView(this);sv.addView(body);new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")).setView(sv).setNegativeButton("Close",null).show();
+    }
+    void liveSettings(){
+        label(content,"Website connection",18,INK,true);label(content,cloudMessage,14,GRAY,false);gap(content,8);
+        btn(content,cloudToken.isEmpty()?"Connect Website":"Reconnect Website",()->connectWebsite(),true);
+        if(liveMode){btn(content,"Disconnect Website",()->disconnectWebsite(),false);
+            btn(content,"Return to Offline Demo",()->{disconnectWebsite();liveMode=false;orders.clear();prefs.edit().putBoolean("live_mode",false).apply();render();},false);}
+        label(content,"Private session is held in memory; reconnect after restarting. This preview reads live orders only.",12,GRAY,false);gap(content,18);
+    }
     File alarmFile(){return new File(getFilesDir(),"order_alarm.mp3");}
     String alarmSoundName(){return alarmFile().isFile()?prefs.getString("alarm_sound_name","Custom MP3"):"Default alarm";}
     final Runnable alarm=new Runnable(){public void run(){
-        boolean pending=false; for(Order o:orders) if(o.status==0) pending=true;
+        boolean pending=hasLivePending(); if(!liveMode)for(Order o:orders) if(o.status==0) pending=true;
         if(pending||SystemClock.elapsedRealtime()<testUntil){
             if(!silent&&volume>0)playAlarmSound();else stopTone();
             if(vibrate){try{Vibrator v=(Vibrator)getSystemService(VIBRATOR_SERVICE);if(v!=null&&v.hasVibrator())v.vibrate(250);}catch(Exception ignored){}}
@@ -38,8 +197,8 @@ public class MainActivity extends Activity {
         handler.postDelayed(this,1250);
     }};
     static class Order { int id,status=0; long fee=0; boolean paid=false; final long created=System.currentTimeMillis(); final long subtotal=35000; long total(){return subtotal+fee;} }
-    @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("teakap_demo",MODE_PRIVATE);volume=prefs.getInt("volume",80);silent=prefs.getBoolean("silent",false);vibrate=prefs.getBoolean("vibrate",true);printer=prefs.getString("printer","");getWindow().setStatusBarColor(WHITE);getWindow().setNavigationBarColor(WHITE);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);render();handler.post(alarm);}
-    @Override public void onDestroy(){handler.removeCallbacksAndMessages(null);stopTone();super.onDestroy();}
+    @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("teakap_demo",MODE_PRIVATE);volume=prefs.getInt("volume",80);silent=prefs.getBoolean("silent",false);vibrate=prefs.getBoolean("vibrate",true);printer=prefs.getString("printer","");liveMode=prefs.getBoolean("live_mode",false);cloudKey=prefs.getString("cloud_anon_key","");getWindow().setStatusBarColor(WHITE);getWindow().setNavigationBarColor(WHITE);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);render();handler.post(alarm);handler.post(cloudPoll);}
+    @Override public void onDestroy(){cloudEpoch++;cloudToken="";handler.removeCallbacksAndMessages(null);stopTone();super.onDestroy();}
     void playAlarmSound(){
         if(alarmFile().isFile()&&!customSoundFailed){
             try{
@@ -149,14 +308,14 @@ public class MainActivity extends Activity {
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     void render(){
         root=vertical();root.setBackgroundColor(WHITE);setContentView(root);
-        LinearLayout head=row();head.setPadding(dp(16),dp(12),dp(16),dp(8));ImageView logo=new ImageView(this);logo.setImageResource(com.teakap.orders.R.drawable.teakap_leaf);head.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView title=text("Tea Kap",25,INK,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(text("DEMO • Offline",12,GRAY,true));add(root,head);
-        TextView demo=text("Sample orders only — not connected to live orders",12,GRAY,false);demo.setPadding(dp(16),0,dp(16),dp(8));add(root,demo);
-        if(screen.equals("Orders")){LinearLayout tabs=row();for(int i=0;i<states.length;i++){final int n=i;LinearLayout item=vertical();FrameLayout tabLabel=new FrameLayout(this);TextView t=text(states[i],13,tab==i?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(17),0,dp(10));tabLabel.addView(t,new FrameLayout.LayoutParams(-1,-2));int count=0;for(Order o:orders)if(o.status==i)count++;if(i<2&&count>0){TextView number=text(count>99?"99+":String.valueOf(count),10,WHITE,true);number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);number.setBackground(bg(0xffe53935,12));number.setMinWidth(dp(19));number.setPadding(dp(4),0,dp(4),0);FrameLayout.LayoutParams badgeParams=new FrameLayout.LayoutParams(-2,dp(19),Gravity.TOP|Gravity.RIGHT);badgeParams.topMargin=dp(1);badgeParams.rightMargin=dp(3);tabLabel.addView(number,badgeParams);tabLabel.setContentDescription(states[i]+", "+count+" orders");}add(item,tabLabel);View line=new View(this);line.setBackgroundColor(tab==i?GREEN:0xffe7ebe8);item.addView(line,new LinearLayout.LayoutParams(-1,dp(3)));item.setOnClickListener(v->{tab=n;render();});tabs.addView(item,new LinearLayout.LayoutParams(0,-2,1));}add(root,tabs);}
+        LinearLayout head=row();head.setPadding(dp(16),dp(12),dp(16),dp(8));ImageView logo=new ImageView(this);logo.setImageResource(com.teakap.orders.R.drawable.teakap_leaf);head.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView title=text("Tea Kap",25,INK,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(text(liveMode?(cloudFresh?"LIVE":"OFFLINE"):"DEMO • Offline",12,GRAY,true));add(root,head);
+        TextView demo=text(liveMode?cloudMessage:"Sample orders only — not connected to live orders",12,GRAY,false);demo.setPadding(dp(16),0,dp(16),dp(8));add(root,demo);
+        if(screen.equals("Orders")){LinearLayout tabs=row();for(int i=0;i<states.length;i++){final int n=i;LinearLayout item=vertical();FrameLayout tabLabel=new FrameLayout(this);TextView t=text(states[i],13,tab==i?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(17),0,dp(10));tabLabel.addView(t,new FrameLayout.LayoutParams(-1,-2));int count=0;if(liveMode){for(int j=0;j<liveOrders.length();j++){JSONObject o=liveOrders.optJSONObject(j);if(o!=null&&liveTab(o)==i)count++;}}else for(Order o:orders)if(o.status==i)count++;if(i<2&&count>0){TextView number=text(count>99?"99+":String.valueOf(count),10,WHITE,true);number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);number.setBackground(bg(0xffe53935,12));number.setMinWidth(dp(19));number.setPadding(dp(4),0,dp(4),0);FrameLayout.LayoutParams badgeParams=new FrameLayout.LayoutParams(-2,dp(19),Gravity.TOP|Gravity.RIGHT);badgeParams.topMargin=dp(1);badgeParams.rightMargin=dp(3);tabLabel.addView(number,badgeParams);tabLabel.setContentDescription(states[i]+", "+count+" orders");}add(item,tabLabel);View line=new View(this);line.setBackgroundColor(tab==i?GREEN:0xffe7ebe8);item.addView(line,new LinearLayout.LayoutParams(-1,dp(3)));item.setOnClickListener(v->{tab=n;render();});tabs.addView(item,new LinearLayout.LayoutParams(0,-2,1));}add(root,tabs);}
         ScrollView scroll=new ScrollView(this);content=vertical();content.setPadding(dp(16),dp(18),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(screen.equals("Orders"))showOrders();else if(screen.equals("Sales"))showSales();else if(screen.equals("History"))showHistory();else showSettings();
         LinearLayout nav=row();nav.setPadding(dp(4),dp(4),dp(4),dp(8));for(String name:new String[]{"Orders","Sales","History","Settings"}){TextView t=text(name.equals("Settings")?"⚙\nSettings":name.equals("Orders")?"▤\nOrders":name.equals("Sales")?"▥\nSales":"◷\nHistory",14,screen.equals(name)?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));t.setOnClickListener(v->{screen=name;render();});nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));}add(root,nav);
     }
-    void showOrders(){boolean found=false;for(Order o:orders)if(o.status==tab){found=true;orderCard(o);}if(!found){gap(content,72);TextView empty=text(tab==0?"No New Orders for Now":"No "+states[tab]+" Orders",18,GRAY,true);empty.setGravity(Gravity.CENTER);add(content,empty);gap(content,8);TextView hint=text("Waiting for customer orders",14,GRAY,false);hint.setGravity(Gravity.CENTER);add(content,hint);}}
+    void showOrders(){if(liveMode){showLiveOrders(false);return;}boolean found=false;for(Order o:orders)if(o.status==tab){found=true;orderCard(o);}if(!found){gap(content,72);TextView empty=text(tab==0?"No New Orders for Now":"No "+states[tab]+" Orders",18,GRAY,true);empty.setGravity(Gravity.CENTER);add(content,empty);gap(content,8);TextView hint=text("Waiting for customer orders",14,GRAY,false);hint.setGravity(Gravity.CENTER);add(content,hint);}}
     void orderCard(Order o){LinearLayout card=vertical();card.setPadding(dp(16),dp(16),dp(16),dp(12));card.setBackground(bg(0xfff2f6f3,14));label(card,code(o)+"  •  "+states[o.status],18,GREEN,true);gap(card,8);label(card,"Sample Customer · "+money(o.total()),16,INK,true);label(card,"Cash on Delivery · "+(o.paid?"Paid":"Unpaid"),14,GRAY,false);gap(card,10);btn(card,"View Order",()->details(o),false);if(o.status==0)btn(card,"Accept Order",()->{o.status=1;stopIfNoPending();tab=1;render();details(o);},true);add(content,card);gap(content,12);}
     void details(Order o){
         LinearLayout body=vertical();body.setPadding(dp(20),dp(12),dp(20),dp(12));label(body,"Customer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery address: Sample address, Mabalacat\nPayment: Cash on Delivery · "+(o.paid?"Paid":"Unpaid"),15,INK,false);gap(body,12);label(body,"1 × Strawberry & Cream     ₱90.00\n1 × B1G1 Milktea + CC       ₱150.00\n1 × Siomai                           ₱50.00\n1 × French Fries                 ₱60.00",15,INK,false);gap(body,12);label(body,"Subtotal: "+money(o.subtotal)+"\nDelivery fee: "+money(o.fee)+"\nTotal: "+money(o.total()),17,INK,true);gap(body,10);
@@ -189,9 +348,9 @@ public class MainActivity extends Activity {
     }
     String receiptText(Order o){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);f.setTimeZone(TimeZone.getTimeZone("Asia/Manila"));return "TEAKAP MILKTEA BAR CO.\nMabalacat, Pampanga\n--------------------------------\nReceipt No.: "+code(o)+"\nDate: "+f.format(new Date(o.created))+"\nCustomer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery Address:\nSample address, Mabalacat\n--------------------------------\nTOP TOTAL: "+money(o.total())+"\nTotal\n--------------------------------\nStrawberry & Cream\n1 x 90.00                 90.00\nB1G1 Milktea + CC\n1 x 150.00               150.00\nSiomai\n1 x 50.00                 50.00\nFrench Fries\n1 x 60.00                 60.00\n--------------------------------\nSubtotal: "+money(o.subtotal)+"\n"+(o.fee>0?"Delivery Fee: "+money(o.fee)+"\n":"")+"TOTAL: "+money(o.total())+"\nPayment: Cash on Delivery\nStatus: "+(o.paid?"Paid":"Unpaid")+"\n--------------------------------\nThank you po!\nFollow our Facebook Page:\nTeakap Mabalacat\nSAMPLE RECEIPT - DEMO ONLY\n";}
     void receipt(Order o){ScrollView s=new ScrollView(this);ImageView t=new ImageView(this);t.setAdjustViewBounds(true);t.setScaleType(ImageView.ScaleType.FIT_CENTER);t.setImageBitmap(receiptBitmap(receiptText(o)));s.addView(t,new ScrollView.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("Receipt preview · 57 mm roll").setView(s).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->print(receiptText(o))).show();}
-    void showSales(){long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
-    void showHistory(){label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
-    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");changeAlarmVolume(p);}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);label(content,"Alarm Sound Upload",16,INK,true);label(content,"Current sound: "+alarmSoundName(),14,GRAY,false);gap(content,8);btn(content,"Upload MP3",()->chooseAlarmMp3(),true);if(alarmFile().isFile())btn(content,"Restore Default Sound",()->restoreDefaultAlarm(),false);label(content,"MP3 files up to 20 MB. Saved on this device.",12,GRAY,false);gap(content,8);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;if(!silent&&volume>0)playAlarmSound();toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\nTOP TOTAL: ₱90.00\nTotal\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
+    void showSales(){if(liveMode){label(content,"Live sales reports",22,INK,true);label(content,"Use the owner website for verified sales until the sales API is tested.",14,GRAY,false);return;}long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
+    void showHistory(){if(liveMode){showLiveOrders(true);return;}label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
+    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);liveSettings();label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");changeAlarmVolume(p);}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);label(content,"Alarm Sound Upload",16,INK,true);label(content,"Current sound: "+alarmSoundName(),14,GRAY,false);gap(content,8);btn(content,"Upload MP3",()->chooseAlarmMp3(),true);if(alarmFile().isFile())btn(content,"Restore Default Sound",()->restoreDefaultAlarm(),false);label(content,"MP3 files up to 20 MB. Saved on this device.",12,GRAY,false);gap(content,8);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;if(!silent&&volume>0)playAlarmSound();toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\nTOP TOTAL: ₱90.00\nTotal\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);if(liveMode)return;gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
     boolean bluetoothPermission(){if(Build.VERSION.SDK_INT>=31&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},19);return false;}return true;}
     void choosePrinter(){if(!bluetoothPermission())return;BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled()){toast("Enable Bluetooth and pair your printer in Android settings first.");return;}ArrayList<BluetoothDevice> ds=new ArrayList<>(a.getBondedDevices());if(ds.isEmpty()){toast("Pair your printer in Android Bluetooth settings first.");return;}String[] labels=new String[ds.size()];for(int i=0;i<ds.size();i++)labels[i]=ds.get(i).getName()+"\n"+ds.get(i).getAddress();new AlertDialog.Builder(this).setTitle("Select paired printer").setItems(labels,(d,i)->{printer=ds.get(i).getAddress();prefs.edit().putString("printer",printer).apply();render();}).show();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==19&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)choosePrinter();}
