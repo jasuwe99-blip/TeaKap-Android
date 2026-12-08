@@ -113,13 +113,28 @@ public class MainActivity extends Activity {
             try{startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception ignored){toast("Allow notifications and unrestricted battery use in Android Settings.");}
         }
     }
+    private boolean alarmActivityResumed=false,notificationRequestInFlight=false;
+    private final Runnable automaticAlarmSetup=()->offerBackgroundPermission();
+    void scheduleAlarmSetup(){
+        handler.removeCallbacks(automaticAlarmSetup);
+        handler.postDelayed(automaticAlarmSetup,500);
+    }
     void offerBackgroundPermission(){
-        if(!visible||cloudToken.isEmpty()||backgroundBatteryAllowed()||prefs.getBoolean("alarm_battery_prompt_v1",false))return;
-        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("notification_permission_asked",false))return;
-        prefs.edit().putBoolean("alarm_battery_prompt_v1",true).apply();
-        new AlertDialog.Builder(this).setTitle("Keep order alarms active")
-            .setMessage("Tea Kap needs background battery permission to receive new orders while your screen is locked. Allow unrestricted battery use on this shop phone.")
-            .setNegativeButton("Later",null).setPositiveButton("Allow",(d,w)->allowBackgroundAlarms()).show();
+        if(!visible||!alarmActivityResumed||isFinishing()||isDestroyed()||cloudToken.isEmpty()||notificationRequestInFlight)return;
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("notification_permission_asked",false)){
+            notificationRequestInFlight=true;
+            prefs.edit().putBoolean("notification_permission_asked",true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},20);
+            return;
+        }
+        if(backgroundBatteryAllowed()||prefs.getBoolean("automatic_alarm_setup_v2",false))return;
+        // Android must ask the device user to approve the exemption. Never bypass consent.
+        prefs.edit().putBoolean("automatic_alarm_setup_v2",true).apply();
+        try{
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,android.net.Uri.parse("package:"+getPackageName())));
+        }catch(RuntimeException e){
+            toast("Allow unrestricted battery use in Tea Kap Settings to keep alarms active.");
+        }
     }
     void startMonitor(){
         if(!visible||cloudToken.isEmpty())return;
@@ -127,10 +142,7 @@ public class MainActivity extends Activity {
             Intent intent=new Intent(this,OrderAlarmService.class);
             if(Build.VERSION.SDK_INT>=26)startForegroundService(intent);else startService(intent);
         }catch(Exception e){toast("Background monitoring could not start. Reopen Tea Kap.");}
-        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!prefs.getBoolean("notification_permission_asked",false)){
-            prefs.edit().putBoolean("notification_permission_asked",true).apply();
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},20);
-        }else handler.postDelayed(()->offerBackgroundPermission(),750);
+        scheduleAlarmSetup();
     }
     @Override protected void onStart(){
         super.onStart();visible=true;
@@ -143,7 +155,10 @@ public class MainActivity extends Activity {
         startMonitor();handler.removeCallbacks(cloudPoll);handler.post(cloudPoll);
     }
     @Override protected void onResume(){
-        super.onResume();if(visible&&!cloudToken.isEmpty()){startMonitor();if(screen.equals("Settings"))render();}
+        super.onResume();alarmActivityResumed=true;if(visible&&!cloudToken.isEmpty()){startMonitor();if(screen.equals("Settings"))render();}
+    }
+    @Override protected void onPause(){
+        alarmActivityResumed=false;handler.removeCallbacks(automaticAlarmSetup);super.onPause();
     }
     @Override protected void onStop(){
         visible=false;handler.removeCallbacks(cloudPoll);super.onStop();
@@ -568,10 +583,10 @@ public class MainActivity extends Activity {
     void receipt(Order o){ScrollView s=new ScrollView(this);ImageView t=new ImageView(this);t.setAdjustViewBounds(true);t.setScaleType(ImageView.ScaleType.FIT_CENTER);t.setImageBitmap(receiptBitmap(receiptText(o)));s.addView(t,new ScrollView.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("Receipt preview · 57 mm roll").setView(s).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->print(receiptText(o))).show();}
     void showSales(){if(liveMode){label(content,"Live sales reports",22,INK,true);label(content,"Verified reports from the website database",14,GRAY,false);gap(content,12);btn(content,"Daily sales",()->loadLiveSales("daily"),true);btn(content,"Monthly sales",()->loadLiveSales("monthly"),false);return;}long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
     void showHistory(){if(liveMode){showLiveOrders(true);return;}label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
-    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Background alarms",18,INK,true);gap(content,8);label(content,backgroundBatteryAllowed()?"Battery access: Unrestricted":"Battery access: Restricted — allow background alarms",14,backgroundBatteryAllowed()?GREEN:GRAY,true);boolean notif=Build.VERSION.SDK_INT<24||getSystemService(NotificationManager.class).areNotificationsEnabled();label(content,notif?"Notifications: Allowed":"Notifications: Blocked",14,notif?GREEN:GRAY,true);long polled=OrderAlarmService.lastSuccessfulPoll;label(content,OrderAlarmService.monitoring&&polled>0&&SystemClock.elapsedRealtime()-polled<30000?"Order monitor: Active • connected":cloudToken.isEmpty()?"Order monitor: Device authorization needed":"Order monitor: Connecting or interrupted",14,GRAY,false);btn(content,"Enable Background Alarms",()->allowBackgroundAlarms(),true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");changeAlarmVolume(p);}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);label(content,"Alarm Sound Upload",16,INK,true);label(content,"Current sound: "+alarmSoundName(),14,GRAY,false);gap(content,8);btn(content,"Upload MP3",()->chooseAlarmMp3(),true);if(alarmFile().isFile())btn(content,"Restore Default Sound",()->restoreDefaultAlarm(),false);label(content,"MP3 files up to 20 MB. Saved on this device.",12,GRAY,false);gap(content,8);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);}
+    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Background alarms",18,INK,true);gap(content,8);label(content,backgroundBatteryAllowed()?"Battery access: Unrestricted":"Battery access: Restricted — allow background alarms",14,backgroundBatteryAllowed()?GREEN:GRAY,true);boolean notif=Build.VERSION.SDK_INT<24||getSystemService(NotificationManager.class).areNotificationsEnabled();label(content,notif?"Notifications: Allowed":"Notifications: Blocked",14,notif?GREEN:GRAY,true);long polled=OrderAlarmService.lastSuccessfulPoll;label(content,OrderAlarmService.monitoring&&polled>0&&SystemClock.elapsedRealtime()-polled<30000?"Order monitor: Active • connected":cloudToken.isEmpty()?"Order monitor: Device authorization needed":"Order monitor: Connecting or interrupted",14,GRAY,false);if(!backgroundBatteryAllowed()||!notif)btn(content,"Allow missing alarm permissions",()->allowBackgroundAlarms(),true);else label(content,"Background alarms start automatically. No manual activation needed.",14,GREEN,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");changeAlarmVolume(p);}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);label(content,"Alarm Sound Upload",16,INK,true);label(content,"Current sound: "+alarmSoundName(),14,GRAY,false);gap(content,8);btn(content,"Upload MP3",()->chooseAlarmMp3(),true);if(alarmFile().isFile())btn(content,"Restore Default Sound",()->restoreDefaultAlarm(),false);label(content,"MP3 files up to 20 MB. Saved on this device.",12,GRAY,false);gap(content,8);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);}
     boolean bluetoothPermission(){if(Build.VERSION.SDK_INT>=31&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},19);return false;}return true;}
     void choosePrinter(){if(!bluetoothPermission())return;BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled()){toast("Enable Bluetooth and pair your printer in Android settings first.");return;}ArrayList<BluetoothDevice> ds=new ArrayList<>(a.getBondedDevices());if(ds.isEmpty()){toast("Pair your printer in Android Bluetooth settings first.");return;}String[] labels=new String[ds.size()];for(int i=0;i<ds.size();i++)labels[i]=ds.get(i).getName()+"\n"+ds.get(i).getAddress();new AlertDialog.Builder(this).setTitle("Select paired printer").setItems(labels,(d,i)->{printer=ds.get(i).getAddress();prefs.edit().putString("printer",printer).apply();render();}).show();}
-    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==19&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)choosePrinter();if(r==20)handler.postDelayed(()->offerBackgroundPermission(),500);}
+    @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==19&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)choosePrinter();if(r==20){notificationRequestInFlight=false;scheduleAlarmSetup();}}
     void print(String message){if(!bluetoothPermission())return;if(printer.isEmpty()){toast("Select a paired printer in Settings first.");return;}String address=printer;new Thread(()->{try{BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled())throw new IOException("Bluetooth disabled");BluetoothDevice device=a.getRemoteDevice(address);UUID spp=UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");try(BluetoothSocket socket=device.createRfcommSocketToServiceRecord(spp)){socket.connect();OutputStream stream=socket.getOutputStream();stream.write(new byte[]{27,64});stream.write(raster(message));stream.write(new byte[]{10,10,10});stream.flush();}runOnUiThread(()->toast("Print data sent. Check printer output."));}catch(Exception e){runOnUiThread(()->toast("Print failed: "+e.getMessage()));}}).start();}
     int printSize(){return Math.max(16,Math.min(32,prefs.getInt("receipt_text_size",24)));}
     void addPrintSizeSlider(LinearLayout parent){
