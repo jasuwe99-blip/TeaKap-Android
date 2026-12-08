@@ -9,7 +9,8 @@ import java.io.File;
 
 public final class OrderAlarmService extends Service {
     static final String CHANNEL="teakap_order_monitor_v1";
-    static final int NOTIFICATION=214;
+    static final int NOTIFICATION=214, AUTH_NOTICE=215;
+    static final String AUTH_CHANNEL="teakap_device_alerts_v1";
     private final Handler handler=new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private MediaPlayer player;
@@ -38,6 +39,9 @@ public final class OrderAlarmService extends Service {
             channel.setSound(null,null);channel.enableVibration(false);
             channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
             getSystemService(NotificationManager.class).createNotificationChannel(channel);
+            NotificationChannel auth=new NotificationChannel(AUTH_CHANNEL,"Tea Kap connection alerts",NotificationManager.IMPORTANCE_DEFAULT);
+            auth.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            getSystemService(NotificationManager.class).createNotificationChannel(auth);
         }
     }
     private Notification notice(String message){
@@ -57,8 +61,10 @@ public final class OrderAlarmService extends Service {
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         startForeground(NOTIFICATION,notice("Connecting to order system"));
+        lastNotice="";
         String stored=DeviceSession.load(this).optString("token");
         if(stored.isEmpty()){stopSelf();return START_NOT_STICKY;}
+        getSystemService(NotificationManager.class).cancel(AUTH_NOTICE);
         if(!stored.equals(token)){
             token=stored;pending=-1;known=false;online=false;releaseAudio();
         }
@@ -93,7 +99,17 @@ public final class OrderAlarmService extends Service {
                 if(!running||!activeToken.equals(token))return;
                 if(expired){
                     DeviceSession.clearIfMatches(this,activeToken);
-                    releaseAudio();stopSelf();return;
+                    releaseAudio();
+                    try {
+                        Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        PendingIntent pi=PendingIntent.getActivity(this,1,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                        Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,AUTH_CHANNEL):new Notification.Builder(this);
+                        getSystemService(NotificationManager.class).notify(AUTH_NOTICE,b.setSmallIcon(android.R.drawable.ic_dialog_alert)
+                            .setContentTitle("Tea Kap monitoring paused")
+                            .setContentText("Open Tea Kap to renew device authorization.")
+                            .setContentIntent(pi).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build());
+                    }catch(RuntimeException ignored){}
+                    stopSelf();return;
                 }
                 online=resultCount>=0;
                 if(online){pending=resultCount;known=true;}
