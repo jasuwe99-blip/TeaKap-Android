@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
         if(!visible)return;
         if(!cloudToken.isEmpty()&&!cloudBusy){
             if(!cloudToken.equals(DeviceSession.load(MainActivity.this).optString("token"))){
-                cloudEpoch++;cloudToken="";cloudRole="";liveOrders=new JSONArray();cloudFresh=false;cloudMessage="Device authorization required";render();
+                cloudEpoch++;resetHistoryForSession();cloudToken="";cloudRole="";liveOrders=new JSONArray();cloudFresh=false;cloudMessage="Device authorization required";render();
             }else refreshCloud();
         }
         handler.postDelayed(this,5000);
@@ -149,7 +149,7 @@ public class MainActivity extends Activity {
         JSONObject saved=DeviceSession.load(this);
         String token=saved.optString("token");
         if(!token.equals(cloudToken)){
-            cloudEpoch++;cloudBusy=false;cloudFresh=false;liveOrders=new JSONArray();
+            cloudEpoch++;resetHistoryForSession();cloudBusy=false;cloudFresh=false;liveOrders=new JSONArray();
             cloudToken=token;cloudRole=saved.optString("role");cloudMessage=token.isEmpty()?"Device authorization required":"Connecting…";render();
         }
         startMonitor();handler.removeCallbacks(cloudPoll);handler.post(cloudPoll);
@@ -210,22 +210,131 @@ public class MainActivity extends Activity {
             });}
         }).start();
     }
+    final TimeZone historyZone=TimeZone.getTimeZone("Asia/Manila");
+    String historyFrom="",historyTo="",historyTitle="";
+    JSONArray historyRows=new JSONArray();
+    boolean historyLoading=false,historyMore=false,historyFailed=false;
+    int historyGeneration=0;
+    Date orderCreatedDate(JSONObject o){
+        String raw=first(o,"created_at");
+        if(raw.isEmpty())return null;
+        String normalized=raw.trim().replace(' ','T');
+        normalized=normalized.replaceFirst("(\\.\\d{3})\\d+","$1");
+        if(normalized.matches(".*[+-]\\d{2}$"))normalized+=":00";
+        java.util.regex.Matcher fraction=java.util.regex.Pattern.compile("\\.(\\d{1,2})(?=Z|[+-])").matcher(normalized);
+        if(fraction.find())normalized=normalized.substring(0,fraction.end())+(fraction.group(1).length()==1?"00":"0")+normalized.substring(fraction.end());
+        for(String pattern:new String[]{"yyyy-MM-dd'T'HH:mm:ss.SSSXXX","yyyy-MM-dd'T'HH:mm:ssXXX"}){
+            try{
+                SimpleDateFormat f=new SimpleDateFormat(pattern,Locale.US);
+                f.setLenient(false);f.setTimeZone(TimeZone.getTimeZone("UTC"));
+                java.text.ParsePosition pos=new java.text.ParsePosition(0);
+                Date d=f.parse(normalized,pos);
+                if(d!=null&&pos.getIndex()==normalized.length())return d;
+            }catch(Exception ignored){}
+        }
+        return null;
+    }
+    String historyDate(Date date,String pattern){
+        SimpleDateFormat f=new SimpleDateFormat(pattern,Locale.US);
+        f.setTimeZone(historyZone);return f.format(date);
+    }
+    String historyStamp(JSONObject o){
+        Date d=orderCreatedDate(o);
+        return d==null?"Date unavailable":historyDate(d,"MMM d, yyyy")+"\n"+historyDate(d,"h:mm a");
+    }
+    void resetHistoryForSession(){
+        historyGeneration++;historyFrom="";historyTo="";historyTitle="";
+        historyRows=new JSONArray();historyLoading=false;historyMore=false;historyFailed=false;
+    }
+    void pickHistoryDate(){
+        String[] modes={"Specific date (month, day, year)","Entire month","Entire year"};
+        new AlertDialog.Builder(this).setTitle("Search order history").setItems(modes,(dialog,mode)->{
+            Calendar now=Calendar.getInstance(historyZone);
+            if(mode==0){
+                DatePickerDialog picker=new DatePickerDialog(this,(v,y,m,d)->applyHistoryRange(y,m,d,0),now.get(Calendar.YEAR),now.get(Calendar.MONTH),now.get(Calendar.DAY_OF_MONTH));
+                picker.setTitle("Select order date");picker.show();
+            }else{
+                LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
+                NumberPicker year=new NumberPicker(this);year.setMinValue(2000);year.setMaxValue(now.get(Calendar.YEAR)+1);year.setValue(now.get(Calendar.YEAR));
+                label(form,"Year",14,INK,true);add(form,year);
+                NumberPicker month=new NumberPicker(this);month.setMinValue(1);month.setMaxValue(12);month.setDisplayedValues(new String[]{"January","February","March","April","May","June","July","August","September","October","November","December"});month.setValue(now.get(Calendar.MONTH)+1);
+                if(mode==1){label(form,"Month",14,INK,true);add(form,month);}
+                new AlertDialog.Builder(this).setTitle(mode==1?"Search by month":"Search by year").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Search",(d,w)->{year.clearFocus();month.clearFocus();applyHistoryRange(year.getValue(),mode==1?month.getValue()-1:0,1,mode);}).show();
+            }
+        }).setNegativeButton("Cancel",null).show();
+    }
+    void applyHistoryRange(int y,int m,int d,int mode){
+        Calendar start=Calendar.getInstance(historyZone);start.clear();start.set(y,m,d);
+        Calendar end=(Calendar)start.clone();
+        end.add(mode==0?Calendar.DATE:mode==1?Calendar.MONTH:Calendar.YEAR,1);
+        historyFrom=historyDate(start.getTime(),"yyyy-MM-dd");historyTo=historyDate(end.getTime(),"yyyy-MM-dd");
+        historyTitle=historyDate(start.getTime(),mode==0?"MMM d, yyyy":mode==1?"MMMM yyyy":"yyyy");
+        historyGeneration++;historyRows=new JSONArray();historyLoading=false;historyMore=false;historyFailed=false;
+        loadHistoryPage();
+    }
+    void loadHistoryPage(){
+        if(historyLoading||historyFrom.isEmpty()||cloudToken.isEmpty())return;
+        final int generation=historyGeneration,epoch=cloudEpoch,offset=historyRows.length();
+        final String from=historyFrom,to=historyTo,t=cloudToken,k=cloudKey;
+        historyLoading=true;historyFailed=false;render();
+        new Thread(()->{
+            try{
+                JSONObject data=cloudCall(k,new JSONObject().put("action","android_history").put("token",t).put("from",from).put("to",to).put("offset",offset)).getJSONObject("data");
+                JSONArray rows=data.getJSONArray("rows");validateOrders(rows);boolean more=data.getBoolean("has_more");
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=historyGeneration||epoch!=cloudEpoch||!t.equals(cloudToken))return;
+                    for(int i=0;i<rows.length();i++)historyRows.put(rows.optJSONObject(i));
+                    historyMore=more;historyLoading=false;historyFailed=false;
+                    if(screen.equals("History"))render();
+                });
+            }catch(Exception e){runOnUiThread(()->{
+                if(isDestroyed()||generation!=historyGeneration||epoch!=cloudEpoch||!t.equals(cloudToken))return;
+                historyLoading=false;historyFailed=true;
+                if(screen.equals("History"))render();
+            });}
+        },"TeaKap-history-search").start();
+    }
+    void historySearchControls(){
+        LinearLayout tools=row();tools.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title=text(cloudFresh?"Live orders":"Last received orders",14,GRAY,true);
+        tools.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        Button search=button("Search date",()->pickHistoryDate(),false);
+        search.setContentDescription("Search orders by date, month or year");
+        tools.addView(search,new LinearLayout.LayoutParams(-2,-2));add(content,tools);gap(content,6);
+        label(content,"Order placed date and time · Philippine time",12,GRAY,false);
+        if(!historyFrom.isEmpty()){
+            gap(content,6);label(content,"Showing: "+historyTitle,15,GREEN,true);
+            btn(content,"Clear search / All recent orders",()->{resetHistoryForSession();render();},false);
+            if(historyLoading)label(content,"Searching cloud history…",14,GRAY,false);
+            if(historyFailed){label(content,"Search could not load. Check connection and retry.",14,GRAY,true);btn(content,"Retry search",()->loadHistoryPage(),false);}
+        }
+    }
     void showLiveOrders(boolean history){
         if(cloudToken.isEmpty()){label(content,"Authorize this phone",18,INK,true);gap(content,8);label(content,"Use your Tea Kap account once to receive private customer orders automatically.",14,GRAY,false);gap(content,8);btn(content,"Authorize Device",()->connectWebsite(),true);return;}
-        label(content,cloudFresh?"Live orders":"Last received orders • sync failed",14,GRAY,true);
+        if(history)historySearchControls();
+        boolean searched=history&&!historyFrom.isEmpty();
+        if(!history)label(content,cloudFresh?"Live orders":"Last received orders • sync failed",14,GRAY,true);
         gap(content,12);boolean found=false;
-        for(int i=0;i<liveOrders.length();i++){
-            JSONObject o=liveOrders.optJSONObject(i);if(o==null)continue;
+        JSONArray shown=searched?historyRows:liveOrders;
+        for(int i=0;i<shown.length();i++){
+            JSONObject o=shown.optJSONObject(i);if(o==null)continue;
             int n=liveTab(o);
             if(history?!(n==3||liveStatus(o).equals("cancelled")):(n!=tab&&!(n<0&&tab==0&&!liveStatus(o).equals("cancelled"))))continue;
             found=true;
             LinearLayout card=vertical();card.setPadding(dp(16),dp(16),dp(16),dp(12));card.setBackground(bg(0xfff2f6f3,14));
-            label(card,display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
+            if(history){
+                LinearLayout heading=row();heading.setGravity(Gravity.TOP);
+                TextView number=text(display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
+                heading.addView(number,new LinearLayout.LayoutParams(0,-2,1));
+                TextView stamp=text(historyStamp(o),12,GRAY,false);stamp.setGravity(Gravity.END|Gravity.TOP);stamp.setPadding(dp(8),0,0,0);
+                heading.addView(stamp,new LinearLayout.LayoutParams(-2,-2));add(card,heading);
+            }else label(card,display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
             label(card,display(o,"payment_method")+" · "+display(o,"payment_status"),14,GRAY,false);
-            btn(card,"View Order",()->liveDetails(o),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
+            btn(card,"View Order",()->liveDetails(o,searched),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
         }
-        if(!found)label(content,"No orders in this section",16,GRAY,false);
+        if(!found&&(!searched||(!historyLoading&&!historyFailed)))label(content,searched?"No orders found for this date.":"No orders in this section",16,GRAY,false);
+        if(searched&&historyMore&&!historyLoading&&!historyFailed)btn(content,"Load more orders",()->loadHistoryPage(),false);
     }
     JSONObject currentLiveOrder(String id){
         for(int i=0;i<liveOrders.length();i++){JSONObject o=liveOrders.optJSONObject(i);if(o!=null&&id.equals(first(o,"id","order_id")))return o;}
@@ -334,8 +443,10 @@ public class MainActivity extends Activity {
             }catch(Exception e){fee.setError("Enter a valid non-negative fee with up to 2 decimals.");}
         }));d.show();
     }
-    void liveDetails(JSONObject o){
+    void liveDetails(JSONObject o){liveDetails(o,false);}
+    void liveDetails(JSONObject o,boolean historicalSearch){
         LinearLayout body=vertical();body.setPadding(dp(20),dp(12),dp(20),dp(12));
+        label(body,"Order placed: "+historyStamp(o).replace('\n',' ')+" (PH time)",14,GRAY,false);gap(body,8);
         String addr=first(o,"delivery_address");
         String lat=first(o,"gps_latitude"),lon=first(o,"gps_longitude");
         String gps=lat.isEmpty()||lon.isEmpty()?"":lat+", "+lon;
@@ -353,7 +464,10 @@ public class MainActivity extends Activity {
         gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+display(o,"status","order_status")).setView(sv).setNegativeButton("Close",null).create();
-        if(cloudFresh){
+        if(historicalSearch){
+            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o),false);
+            label(body,"Historical search result • read-only",14,GRAY,false);
+        }else if(cloudFresh){
             String status=liveStatus(o);
             if(status.equals("pending"))btn(body,"Accept Order",()->{dlg.dismiss();confirmLiveStatus(o,"accepted","Accept Order");},true);
             if(status.equals("accepted"))btn(body,"Start Preparing",()->{dlg.dismiss();confirmLiveStatus(o,"preparing","Start Preparing");},true);
