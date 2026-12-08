@@ -23,11 +23,16 @@ public class MainActivity extends Activity {
     final Handler handler=new Handler(Looper.getMainLooper());
     LinearLayout root, content; android.content.SharedPreferences prefs;
     String screen="Orders"; int tab=0, next=1, volume=80; boolean silent=false,vibrate=true,testing=false;
-    ToneGenerator tone; String printer=""; long testUntil=0;
+    ToneGenerator tone; MediaPlayer customPlayer; String printer=""; long testUntil=0;
+    static final int PICK_ALARM_MP3=42;
+    static final long MAX_ALARM_BYTES=20L*1024*1024;
+    boolean customSoundFailed=false, importingSound=false;
+    File alarmFile(){return new File(getFilesDir(),"order_alarm.mp3");}
+    String alarmSoundName(){return alarmFile().isFile()?prefs.getString("alarm_sound_name","Custom MP3"):"Default alarm";}
     final Runnable alarm=new Runnable(){public void run(){
         boolean pending=false; for(Order o:orders) if(o.status==0) pending=true;
         if(pending||SystemClock.elapsedRealtime()<testUntil){
-            if(!silent&&volume>0){try{if(tone==null)tone=new ToneGenerator(AudioManager.STREAM_MUSIC,volume);tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD,650);}catch(RuntimeException ignored){}}
+            if(!silent&&volume>0)playAlarmSound();else stopTone();
             if(vibrate){try{Vibrator v=(Vibrator)getSystemService(VIBRATOR_SERVICE);if(v!=null&&v.hasVibrator())v.vibrate(250);}catch(Exception ignored){}}
         }else stopTone();
         handler.postDelayed(this,1250);
@@ -35,7 +40,99 @@ public class MainActivity extends Activity {
     static class Order { int id,status=0; long fee=0; boolean paid=false; final long created=System.currentTimeMillis(); final long subtotal=35000; long total(){return subtotal+fee;} }
     @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("teakap_demo",MODE_PRIVATE);volume=prefs.getInt("volume",80);silent=prefs.getBoolean("silent",false);vibrate=prefs.getBoolean("vibrate",true);printer=prefs.getString("printer","");getWindow().setStatusBarColor(WHITE);getWindow().setNavigationBarColor(WHITE);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);render();handler.post(alarm);}
     @Override public void onDestroy(){handler.removeCallbacksAndMessages(null);stopTone();super.onDestroy();}
-    void stopTone(){if(tone!=null){tone.stopTone();tone.release();tone=null;}}
+    void playAlarmSound(){
+        if(alarmFile().isFile()&&!customSoundFailed){
+            try{
+                if(customPlayer==null){
+                    customPlayer=new MediaPlayer();
+                    customPlayer.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                    customPlayer.setDataSource(alarmFile().getAbsolutePath());
+                    customPlayer.setLooping(true);
+                    customPlayer.setVolume(volume/100f,volume/100f);
+                    customPlayer.setOnErrorListener((mp,what,extra)->{
+                        customSoundFailed=true;stopTone();toast("Custom sound could not play. Using default alarm.");return true;
+                    });
+                    customPlayer.prepare();
+                    customPlayer.start();
+                }else if(!customPlayer.isPlaying())customPlayer.start();
+                return;
+            }catch(Exception e){
+                customSoundFailed=true;stopTone();toast("Custom sound could not play. Using default alarm.");
+            }
+        }
+        try{if(tone==null)tone=new ToneGenerator(AudioManager.STREAM_MUSIC,volume);tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD,650);}catch(RuntimeException ignored){}
+    }
+    void stopTone(){
+        if(customPlayer!=null){customPlayer.release();customPlayer=null;}
+        if(tone!=null){tone.stopTone();tone.release();tone=null;}
+    }
+    void chooseAlarmMp3(){
+        if(importingSound){toast("Sound import is already in progress.");return;}
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.setType("audio/*");
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(picker,PICK_ALARM_MP3);}catch(ActivityNotFoundException e){toast("No audio file picker available.");}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==PICK_ALARM_MP3&&result==RESULT_OK&&data!=null&&data.getData()!=null)importAlarmMp3(data.getData());
+    }
+    void importAlarmMp3(android.net.Uri uri){
+        if(importingSound)return;
+        importingSound=true;toast("Importing MP3...");
+        new Thread(()->{
+            File temp=null;
+            try{
+                String name="Custom MP3";
+                try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+                    if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))name=cursor.getString(0);
+                }
+                String mime=getContentResolver().getType(uri);
+                if(!name.toLowerCase(Locale.ROOT).endsWith(".mp3")&&!"audio/mpeg".equalsIgnoreCase(mime)&&!"audio/mp3".equalsIgnoreCase(mime)&&!"audio/x-mp3".equalsIgnoreCase(mime))throw new IOException("Please choose an MP3 file.");
+                temp=File.createTempFile("alarm_import_",".tmp",getFilesDir());
+                try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(temp)){
+                    if(in==null)throw new IOException("Unable to open the selected file.");
+                    byte[] buffer=new byte[8192];long size=0;int n;
+                    while((n=in.read(buffer))!=-1){size+=n;if(size>MAX_ALARM_BYTES)throw new IOException("MP3 must be 20 MB or smaller.");out.write(buffer,0,n);}
+                    if(size==0)throw new IOException("The selected file is empty.");
+                }
+                MediaPlayer check=new MediaPlayer();
+                try{check.setDataSource(temp.getAbsolutePath());check.prepare();if(check.getDuration()<=0)throw new IOException("Invalid audio file.");}finally{check.release();}
+                final File ready=temp;final String selectedName=name;
+                runOnUiThread(()->{
+                    importingSound=false;
+                    if(isFinishing()||isDestroyed()){ready.delete();return;}
+                    try{
+                        stopTone();
+                        android.system.Os.rename(ready.getAbsolutePath(),alarmFile().getAbsolutePath());
+                        customSoundFailed=false;
+                        prefs.edit().putString("alarm_sound_name",selectedName).apply();
+                        if(screen.equals("Settings"))render();
+                        toast("MP3 saved as your order alarm.");
+                    }catch(Exception e){toast("Could not save MP3. Previous alarm kept.");}
+                    finally{ready.delete();}
+                });
+            }catch(Exception e){
+                if(temp!=null)temp.delete();
+                final String message=e.getMessage();
+                runOnUiThread(()->{importingSound=false;if(!isDestroyed())toast("MP3 import failed"+(message==null?".":": "+message));});
+            }
+        }).start();
+    }
+    void restoreDefaultAlarm(){
+        if(importingSound){toast("Finish importing the MP3 first.");return;}
+        if(alarmFile().exists()&&!alarmFile().delete()){toast("Could not remove custom sound.");return;}
+        stopTone();customSoundFailed=false;
+        prefs.edit().remove("alarm_sound_name").apply();
+        render();toast("Default alarm restored.");
+    }
+    void changeAlarmVolume(int value){
+        if(customPlayer!=null){
+            if(value<=0)stopTone();
+            else try{customPlayer.setVolume(value/100f,value/100f);}catch(RuntimeException e){stopTone();}
+        }else if(tone!=null){stopTone();}
+    }
     void stopIfNoPending(){for(Order o:orders)if(o.status==0)return;if(SystemClock.elapsedRealtime()>=testUntil)stopTone();}
     int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     String money(long cents){return "₱"+String.format(Locale.US,"%,.2f",cents/100.0);}
@@ -94,7 +191,7 @@ public class MainActivity extends Activity {
     void receipt(Order o){ScrollView s=new ScrollView(this);ImageView t=new ImageView(this);t.setAdjustViewBounds(true);t.setScaleType(ImageView.ScaleType.FIT_CENTER);t.setImageBitmap(receiptBitmap(receiptText(o)));s.addView(t,new ScrollView.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("Receipt preview · 57 mm roll").setView(s).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->print(receiptText(o))).show();}
     void showSales(){long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
     void showHistory(){label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
-    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");stopTone();}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\nTOP TOTAL: ₱90.00\nTotal\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
+    void showSettings(){label(content,"Settings",24,INK,true);gap(content,18);label(content,"Notification sound",18,INK,true);gap(content,8);TextView level=text("Alarm volume: "+(silent?0:volume)+"%",16,INK,true);add(content,level);SeekBar seek=new SeekBar(this);seek.setMax(100);seek.setProgress(volume);seek.setEnabled(!silent);add(content,seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int p,boolean from){if(from){volume=p;prefs.edit().putInt("volume",p).apply();level.setText("Alarm volume: "+p+"%");changeAlarmVolume(p);}}});Switch mute=new Switch(this);mute.setText("Silent mode");mute.setChecked(silent);add(content,mute);mute.setOnCheckedChangeListener((b,v)->{silent=v;prefs.edit().putBoolean("silent",v).apply();seek.setEnabled(!v);level.setText("Alarm volume: "+(v?0:volume)+"%");stopTone();});gap(content,8);Switch vib=new Switch(this);vib.setText("Vibration");vib.setChecked(vibrate);add(content,vib);vib.setOnCheckedChangeListener((b,v)->{vibrate=v;prefs.edit().putBoolean("vibrate",v).apply();});gap(content,12);label(content,"Add Sound",16,INK,true);label(content,"Current sound: "+alarmSoundName(),14,GRAY,false);gap(content,8);btn(content,"Upload MP3",()->chooseAlarmMp3(),true);if(alarmFile().isFile())btn(content,"Restore Default Sound",()->restoreDefaultAlarm(),false);label(content,"MP3 files up to 20 MB. Saved on this device.",12,GRAY,false);gap(content,8);btn(content,"Test Alarm (5 seconds)",()->{testUntil=SystemClock.elapsedRealtime()+5000;if(!silent&&volume>0)playAlarmSound();toast(silent?"Silent mode is on":"Testing alarm");},false);gap(content,14);label(content,"Bluetooth printer",18,INK,true);label(content,printer.isEmpty()?"No printer selected":"Selected device: "+printer,14,GRAY,false);gap(content,8);btn(content,"Select Paired Printer",()->choosePrinter(),false);addPrintSizeSlider(content);btn(content,"Test Print",()->print("TEA KAP\n--------------------------------\nPrinter test - demo\nTOP TOTAL: ₱90.00\nTotal\n1 x 90.00      90.00\nTOTAL: ₱90.00\n--------------------------------\nThank you po!\n"),false);gap(content,14);label(content,"Demo controls",18,INK,true);label(content,"Creates a local sample order; no real order or payment is sent.",14,GRAY,false);gap(content,8);btn(content,"Simulate New Order",()->{Order o=new Order();o.id=next++;orders.add(o);screen="Orders";tab=0;render();},true);}
     boolean bluetoothPermission(){if(Build.VERSION.SDK_INT>=31&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},19);return false;}return true;}
     void choosePrinter(){if(!bluetoothPermission())return;BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled()){toast("Enable Bluetooth and pair your printer in Android settings first.");return;}ArrayList<BluetoothDevice> ds=new ArrayList<>(a.getBondedDevices());if(ds.isEmpty()){toast("Pair your printer in Android Bluetooth settings first.");return;}String[] labels=new String[ds.size()];for(int i=0;i<ds.size();i++)labels[i]=ds.get(i).getName()+"\n"+ds.get(i).getAddress();new AlertDialog.Builder(this).setTitle("Select paired printer").setItems(labels,(d,i)->{printer=ds.get(i).getAddress();prefs.edit().putString("printer",printer).apply();render();}).show();}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==19&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED)choosePrinter();}
