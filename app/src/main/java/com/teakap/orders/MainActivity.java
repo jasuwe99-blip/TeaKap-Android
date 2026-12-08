@@ -323,11 +323,22 @@ public class MainActivity extends Activity {
             found=true;
             LinearLayout card=vertical();card.setPadding(dp(16),dp(16),dp(16),dp(12));card.setBackground(bg(0xfff2f6f3,14));
             if(history){
-                LinearLayout heading=row();heading.setGravity(Gravity.TOP);
+                // Top-align the columns without baseline adjustment. Give date and time
+                // independent wrap-content rows so neither can be clipped by the status text.
+                LinearLayout heading=row();heading.setGravity(Gravity.TOP);heading.setBaselineAligned(false);
                 TextView number=text(display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
-                heading.addView(number,new LinearLayout.LayoutParams(0,-2,1));
-                TextView stamp=text(historyStamp(o),12,GRAY,false);stamp.setGravity(Gravity.END|Gravity.TOP);stamp.setPadding(dp(8),0,0,0);
-                heading.addView(stamp,new LinearLayout.LayoutParams(-2,-2));add(card,heading);
+                heading.addView(number,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                LinearLayout stamps=vertical();stamps.setGravity(Gravity.END|Gravity.TOP);stamps.setPadding(dp(8),0,0,dp(4));
+                Date placed=orderCreatedDate(o);
+                TextView dateLine=text(placed==null?"Date unavailable":historyDate(placed,"MMM d, yyyy"),12,GRAY,false);
+                dateLine.setGravity(Gravity.END);dateLine.setIncludeFontPadding(true);
+                stamps.addView(dateLine,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+                if(placed!=null){
+                    TextView timeLine=text(historyDate(placed,"h:mm a"),12,GRAY,false);
+                    timeLine.setGravity(Gravity.END);timeLine.setIncludeFontPadding(true);
+                    stamps.addView(timeLine,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                heading.addView(stamps,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,0.85f));add(card,heading);
             }else label(card,display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
             label(card,display(o,"payment_method")+" · "+display(o,"payment_status"),14,GRAY,false);
