@@ -6,6 +6,11 @@ on:
     paths:
       - 'app/**'
       - '.github/workflows/android.yml'
+concurrency:
+  group: teakap-live-apk-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -34,3 +39,30 @@ jobs:
         with:
           name: TeaKap-live-preview-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+  publish:
+    if: github.ref == 'refs/heads/live-website-integration'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TeaKap-live-preview-APK
+          path: apk
+      - name: Publish latest successful APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/live-website-integration" --jq .commit.sha)"
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit exists; skipping older build."
+            exit 0
+          fi
+          test -s apk/app-debug.apk
+          mv apk/app-debug.apk apk/TeaKap-Ordering-System.apk
+          tag="ordering-app-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" apk/TeaKap-Ordering-System.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Tea Kap Ordering System — Build $GITHUB_RUN_NUMBER" --notes "Automatically published from successful live Android build $GITHUB_RUN_NUMBER. Commit: $GITHUB_SHA" --latest
