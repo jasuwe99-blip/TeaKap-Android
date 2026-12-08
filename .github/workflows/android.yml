@@ -1,10 +1,11 @@
-name: Build Tea Kap demo APK
+name: Build Tea Kap website integration preview
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [live-website-integration]
     paths:
       - 'app/**'
+      - '.github/workflows/android.yml'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,5 +32,5 @@ jobs:
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: TeaKap-demo-APK
+          name: TeaKap-live-preview-APK
           path: app/build/outputs/apk/debug/app-debug.apk
