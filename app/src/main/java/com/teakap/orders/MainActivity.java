@@ -505,7 +505,7 @@ public class MainActivity extends Activity {
         JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
         if(items==null||items.length()==0)throw new Exception("Missing order items");
         String number=first(o,"receipt_number","order_number");if(number.isEmpty())throw new Exception("Missing receipt number");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\nMabalacat, Pampanga\n--------------------------------\nReceipt No.: "+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+"\nDelivery Address:\n"+display(o,"delivery_address")+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nReceipt No.: "+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+"\nDelivery Address:\n"+display(o,"delivery_address")+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
         long sum=0;
         for(int i=0;i<items.length();i++){
             JSONObject item=items.getJSONObject(i);int qty=Integer.parseInt(first(item,"quantity","qty"));if(qty<=0)throw new Exception("Invalid quantity");
@@ -516,7 +516,7 @@ public class MainActivity extends Activity {
             b.append(display(item,"product_name","name")).append("\n").append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal)throw new Exception("Items do not match order subtotal");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(display(o,"payment_method")).append("\nStatus: Paid\n--------------------------------\nThank you po!\nFollow our Facebook Page:\nTeakap Mabalacat\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(display(o,"payment_method")).append("\n--------------------------------\nThank you po!\n").toString();
     }
     void showLiveReceipt(JSONObject o){
         if(!validLiveOrder(o))return;
@@ -704,7 +704,7 @@ public class MainActivity extends Activity {
             }else{d.dismiss();applyDeliveryFee(o,fee);}
         }));d.show();
     }
-    String receiptText(Order o){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);f.setTimeZone(TimeZone.getTimeZone("Asia/Manila"));return "TEAKAP MILKTEA BAR CO.\nMabalacat, Pampanga\n--------------------------------\nReceipt No.: "+code(o)+"\nDate: "+f.format(new Date(o.created))+"\nCustomer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery Address:\nSample address, Mabalacat\n--------------------------------\nTOP TOTAL: "+money(o.total())+"\nTotal\n--------------------------------\nStrawberry & Cream\n1 x 90.00                 90.00\nB1G1 Milktea + CC\n1 x 150.00               150.00\nSiomai\n1 x 50.00                 50.00\nFrench Fries\n1 x 60.00                 60.00\n--------------------------------\nSubtotal: "+money(o.subtotal)+"\n"+(o.fee>0?"Delivery Fee: "+money(o.fee)+"\n":"")+"TOTAL: "+money(o.total())+"\nPayment: Cash on Delivery\nStatus: "+(o.paid?"Paid":"Unpaid")+"\n--------------------------------\nThank you po!\nFollow our Facebook Page:\nTeakap Mabalacat\nSAMPLE RECEIPT - DEMO ONLY\n";}
+    String receiptText(Order o){SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);f.setTimeZone(TimeZone.getTimeZone("Asia/Manila"));return "TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nReceipt No.: "+code(o)+"\nDate: "+f.format(new Date(o.created))+"\nCustomer: Sample Customer\nContact: 09XX XXX XXXX\nDelivery Address:\nSample address, Mabalacat\n--------------------------------\nTOP TOTAL: "+money(o.total())+"\nTotal\n--------------------------------\nStrawberry & Cream\n1 x 90.00                 90.00\nB1G1 Milktea + CC\n1 x 150.00               150.00\nSiomai\n1 x 50.00                 50.00\nFrench Fries\n1 x 60.00                 60.00\n--------------------------------\nSubtotal: "+money(o.subtotal)+"\n"+(o.fee>0?"Delivery Fee: "+money(o.fee)+"\n":"")+"TOTAL: "+money(o.total())+"\nPayment: Cash on Delivery\n--------------------------------\nThank you po!\nSAMPLE RECEIPT - DEMO ONLY\n";}
     void receipt(Order o){ScrollView s=new ScrollView(this);ImageView t=new ImageView(this);t.setAdjustViewBounds(true);t.setScaleType(ImageView.ScaleType.FIT_CENTER);t.setImageBitmap(receiptBitmap(receiptText(o)));s.addView(t,new ScrollView.LayoutParams(-1,-2));new AlertDialog.Builder(this).setTitle("Receipt preview · "+paperSizeLabel()+" roll").setView(s).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->print(receiptText(o))).show();}
     void showSales(){if(liveMode){label(content,"Live sales reports",22,INK,true);label(content,"Verified reports from the website database",14,GRAY,false);gap(content,12);btn(content,"Daily sales",()->loadLiveSales("daily"),true);btn(content,"Monthly sales",()->loadLiveSales("monthly"),false);return;}long total=0;int count=0;for(Order o:orders)if(o.status==3&&o.paid){total+=o.total();count++;}label(content,"Sales (demo)",24,INK,true);gap(content,16);label(content,"Today's completed orders",15,GRAY,false);label(content,money(total),32,GREEN,true);label(content,count+" completed paid orders",15,GRAY,false);gap(content,20);label(content,"This month (demo session)",15,GRAY,false);label(content,money(total),24,GREEN,true);}
     void showHistory(){if(liveMode){showLiveOrders(true);return;}label(content,"Completed orders",22,INK,true);gap(content,12);boolean any=false;for(Order o:orders)if(o.status==3){any=true;orderCard(o);}if(!any)label(content,"No completed orders.",15,GRAY,false);}
@@ -782,7 +782,7 @@ public class MainActivity extends Activity {
         for(int i=0;i<original.length;i++){
             String line=original[i];if(i==original.length-1&&line.isEmpty())continue;
             if(line.matches("-{8,}")){lines.add("");styles.add(3);continue;}
-            int style=i==0?1:line.startsWith("TOP TOTAL: ")?5:line.startsWith("TOTAL: ")?2:line.equals("Total")?6:0;
+            int style=i==0?1:(i==1||i==2)?6:line.startsWith("TOP TOTAL: ")?5:line.startsWith("TOTAL: ")?2:line.equals("Total")?6:0;
             if(style==5)line=line.substring("TOP TOTAL: ".length());
             if(style==2)line="Total\t"+line.substring("TOTAL: ".length());
             receiptPaint(p,style,size);
@@ -805,6 +805,11 @@ public class MainActivity extends Activity {
             lines.add(line);styles.add(style);
         }
         int h=16;for(int style:styles)h+=receiptLineHeight(p,style,size);
+        BitmapFactory.Options logoOptions=new BitmapFactory.Options();logoOptions.inScaled=false;
+        Bitmap follow=BitmapFactory.decodeResource(getResources(),R.drawable.receipt_follow,logoOptions);
+        if(follow==null)throw new IllegalStateException("Receipt graphic unavailable");
+        int footerWidth=Math.min(usable,follow.getWidth()),footerHeight=Math.max(1,Math.round((float)follow.getHeight()*footerWidth/follow.getWidth()));
+        h+=footerHeight+12;
         Bitmap bitmap=Bitmap.createBitmap(width,h,Bitmap.Config.ARGB_8888);
         Canvas canvas=new Canvas(bitmap);canvas.drawColor(Color.WHITE);int y=8;
         for(int i=0;i<lines.size();i++){
@@ -819,6 +824,9 @@ public class MainActivity extends Activity {
             }
             y+=receiptLineHeight(p,style,size);
         }
+        int footerX=(width-footerWidth)/2;
+        canvas.drawBitmap(follow,null,new Rect(footerX,y+6,footerX+footerWidth,y+6+footerHeight),null);
+        follow.recycle();
         return bitmap;
     }
     byte[] raster(String message,int paperWidth,int textSize)throws IOException{
