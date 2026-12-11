@@ -398,7 +398,7 @@ public class MainActivity extends Activity {
     boolean isPaid(JSONObject o){return "paid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean isUnpaid(JSONObject o){return "unpaid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean canConfirmPayment(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
-    boolean canEditFee(JSONObject o){return !isSelfPickup(o)&&canConfirmPayment(o);}
+    boolean canEditFee(JSONObject o){return canConfirmPayment(o);}
     void liveMutation(JSONObject o,String action,JSONObject payload,int targetTab,Runnable after){
         if(!validLiveOrder(o))return;
         final int epoch=cloudEpoch;final String k=cloudKey,t=cloudToken;
@@ -451,11 +451,12 @@ public class MainActivity extends Activity {
         if(!canEditFee(o)||!validLiveOrder(o))return;
         EditText e=new EditText(this);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         e.setText(first(o,"delivery_fee"));e.setSelectAllOnFocus(true);
-        AlertDialog d=new AlertDialog.Builder(this).setTitle("Delivery fee (₱)").setMessage("Enter 0 for free delivery. Only unpaid orders may be changed.")
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Delivery fee (₱)").setMessage("Optional for delivery and walk-in orders. Leave blank or enter 0 for no fee. Only unpaid orders may be changed.")
             .setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
         d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{
             try{
-                BigDecimal fee=new BigDecimal(e.getText().toString().trim()).setScale(2,java.math.RoundingMode.UNNECESSARY);
+                String raw=e.getText().toString().trim();
+                BigDecimal fee=new BigDecimal(raw.isEmpty()?"0":raw).setScale(2,java.math.RoundingMode.UNNECESSARY);
                 if(fee.signum()<0||fee.compareTo(new BigDecimal("999999"))>0)throw new Exception();
                 JSONObject p=new JSONObject().put("delivery_fee",fee.doubleValue());
                 d.dismiss();liveMutation(o,"set_delivery_fee",p,Math.max(0,liveTab(o)),null);
@@ -470,7 +471,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).setPositiveButton("Payment received",(d,w)->liveMutation(o,"confirm_payment",new JSONObject(),Math.max(0,liveTab(o)),null)).show();
     }
     void editPaidDeliveryFee(JSONObject o){
-        if(isSelfPickup(o)||!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
+        if(!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         label(form,"Correct the recorded fee only if the corrected total matches the amount actually received or a refund has already been made. Sales and receipt totals will be corrected together.",14,GRAY,false);
         EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");
@@ -585,7 +586,7 @@ public class MainActivity extends Activity {
             }
         }
         else label(body,"Order items not included in API response.",14,GRAY,false);
-        gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+(pickup?"\nSelf pickup (no delivery fee)":"\nDelivery fee: "+peso(o,"delivery_fee"))+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
+        gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o)).setView(sv).setNegativeButton("Close",null).create();
         if(historicalSearch){
@@ -596,10 +597,10 @@ public class MainActivity extends Activity {
             if(status.equals("pending"))btn(body,"Accept Order",()->{dlg.dismiss();confirmLiveStatus(o,"accepted","Accept Order");},true);
             if(status.equals("accepted"))btn(body,"Start Preparing",()->{dlg.dismiss();confirmLiveStatus(o,"preparing","Start Preparing");},true);
             if(!status.equals("pending")){
-                if(canEditFee(o))btn(body,"Add / Edit Delivery Fee",()->{dlg.dismiss();editLiveFee(o);},false);
+                if(canEditFee(o))btn(body,"Add / Edit Delivery Fee (optional)",()->{dlg.dismiss();editLiveFee(o);},false);
                 if(canConfirmPayment(o))btn(body,"Confirm Payment Received",()->{dlg.dismiss();confirmLivePayment(o);},false);
             }
-            if(!pickup&&isPaid(o)&&!status.equals("cancelled")&&"owner".equals(cloudRole))btn(body,"Edit Delivery Fee",()->{dlg.dismiss();editPaidDeliveryFee(o);},false);
+            if(isPaid(o)&&!status.equals("cancelled")&&"owner".equals(cloudRole))btn(body,"Edit Delivery Fee",()->{dlg.dismiss();editPaidDeliveryFee(o);},false);
             if(status.equals("preparing")){
                 String nextLabel=pickup?"Ready for Pickup":"Out for Delivery";
                 btn(body,nextLabel,()->{dlg.dismiss();confirmLiveStatus(o,"out_for_delivery",nextLabel);},true);
