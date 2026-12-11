@@ -183,6 +183,22 @@ public class MainActivity extends Activity {
         catch(Exception e){return "Not provided";}
     }
     String liveStatus(JSONObject o){return first(o,"status","order_status").toLowerCase(Locale.ROOT);}
+    // The customer checkout stores this exact pickup marker in the address field.
+    // Payment choice is independent of fulfillment type.
+    boolean isSelfPickup(JSONObject o){
+        return "Walk-in (Self Pickup)".equalsIgnoreCase(first(o,"delivery_address").trim());
+    }
+    String paymentLabel(JSONObject o){
+        String method=first(o,"payment_method");
+        if("Cash".equalsIgnoreCase(method))return "Cash Walk-in (Self Pick up)";
+        if("COD".equalsIgnoreCase(method))return "Cash on Delivery";
+        return method.isEmpty()?"Not provided":method;
+    }
+    String orderStatusLabel(JSONObject o){
+        String status=liveStatus(o);
+        if(isSelfPickup(o)&&(status.equals("out_for_delivery")||status.equals("ready")))return "Ready for Pickup";
+        return display(o,"status","order_status");
+    }
     int liveTab(JSONObject o){
         String status=liveStatus(o);
         if(status.equals("pending")||status.equals("new"))return 0;
@@ -330,7 +346,7 @@ public class MainActivity extends Activity {
                 // Top-align the columns without baseline adjustment. Give date and time
                 // independent wrap-content rows so neither can be clipped by the status text.
                 LinearLayout heading=row();heading.setGravity(Gravity.TOP);heading.setBaselineAligned(false);
-                TextView number=text(display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
+                TextView number=text(display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o),18,GREEN,true);
                 heading.addView(number,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
                 LinearLayout stamps=vertical();stamps.setGravity(Gravity.END|Gravity.TOP);stamps.setPadding(dp(8),0,0,dp(4));
                 Date placed=orderCreatedDate(o);
@@ -343,9 +359,10 @@ public class MainActivity extends Activity {
                     stamps.addView(timeLine,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
                 heading.addView(stamps,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,0.85f));add(card,heading);
-            }else label(card,display(o,"order_number","id","order_id")+"  •  "+display(o,"status","order_status"),18,GREEN,true);
+            }else label(card,display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o),18,GREEN,true);
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
-            label(card,display(o,"payment_method")+" · "+display(o,"payment_status"),14,GRAY,false);
+            label(card,isSelfPickup(o)?"WALK-IN (SELF PICKUP)":"DELIVERY",13,GREEN,true);
+            label(card,paymentLabel(o)+" · "+display(o,"payment_status"),14,GRAY,false);
             btn(card,"View Order",()->liveDetails(o,searched),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
         }
         if(!found&&(!searched||(!historyLoading&&!historyFailed)))label(content,searched?"No orders found for this date.":"No orders in this section",16,GRAY,false);
@@ -366,7 +383,8 @@ public class MainActivity extends Activity {
     }
     boolean isPaid(JSONObject o){return "paid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean isUnpaid(JSONObject o){return "unpaid".equalsIgnoreCase(first(o,"payment_status"));}
-    boolean canEditFee(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
+    boolean canConfirmPayment(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
+    boolean canEditFee(JSONObject o){return !isSelfPickup(o)&&canConfirmPayment(o);}
     void liveMutation(JSONObject o,String action,JSONObject payload,int targetTab,Runnable after){
         if(!validLiveOrder(o))return;
         final int epoch=cloudEpoch;final String k=cloudKey,t=cloudToken;
@@ -431,14 +449,14 @@ public class MainActivity extends Activity {
         }));d.show();
     }
     void confirmLivePayment(JSONObject o){
-        if(!canEditFee(o)||!validLiveOrder(o))return;
+        if(!canConfirmPayment(o)||!validLiveOrder(o))return;
         String total=peso(o,"total","total_amount");
         if(total.equals("Not provided")){toast("Missing order total.");return;}
-        new AlertDialog.Builder(this).setTitle("Confirm Payment").setMessage("Confirm only after checking the actual funds received.\n\nAmount: "+total+"\nPayment: "+display(o,"payment_method"))
+        new AlertDialog.Builder(this).setTitle("Confirm Payment").setMessage("Confirm only after checking the actual funds received.\n\nAmount: "+total+"\nPayment: "+paymentLabel(o))
             .setNegativeButton("Cancel",null).setPositiveButton("Payment received",(d,w)->liveMutation(o,"confirm_payment",new JSONObject(),Math.max(0,liveTab(o)),null)).show();
     }
     void editPaidDeliveryFee(JSONObject o){
-        if(!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
+        if(isSelfPickup(o)||!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         label(form,"Correct the recorded fee only if the corrected total matches the amount actually received or a refund has already been made. Sales and receipt totals will be corrected together.",14,GRAY,false);
         EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");
@@ -527,9 +545,11 @@ public class MainActivity extends Activity {
         String addr=first(o,"delivery_address");
         String lat=first(o,"gps_latitude"),lon=first(o,"gps_longitude");
         String gps=lat.isEmpty()||lon.isEmpty()?"":lat+", "+lon;
-        String destination=gps.isEmpty()?addr:gps;
-        label(body,"Customer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+"\nDelivery address: "+(addr.isEmpty()?(gps.isEmpty()?"Not provided":"GPS location"):addr)+"\nPayment: "+display(o,"payment_method")+" · "+display(o,"payment_status"),15,INK,false);
-        if(!gps.isEmpty())label(body,"GPS: "+gps,14,GRAY,false);
+        boolean pickup=isSelfPickup(o);
+        String destination=pickup?"":(gps.isEmpty()?addr:gps);
+        label(body,pickup?"WALK-IN (SELF PICKUP)":"DELIVERY",16,GREEN,true);
+        label(body,"Customer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(pickup?"\nPickup at Tea Kap":"\nDelivery address: "+(addr.isEmpty()?(gps.isEmpty()?"Not provided":"GPS location"):addr))+"\nPayment: "+paymentLabel(o)+" · "+display(o,"payment_status"),15,INK,false);
+        if(!pickup&&!gps.isEmpty())label(body,"GPS: "+gps,14,GRAY,false);
         if(!destination.isEmpty())btn(body,"Open Google Maps",()->{
             try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.google.com/maps/search/?api=1&query="+android.net.Uri.encode(destination))));}catch(Exception e){toast("No map application available.");}
         },false);
@@ -551,9 +571,9 @@ public class MainActivity extends Activity {
             }
         }
         else label(body,"Order items not included in API response.",14,GRAY,false);
-        gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
+        gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+(pickup?"\nSelf pickup (no delivery fee)":"\nDelivery fee: "+peso(o,"delivery_fee"))+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
-        AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+display(o,"status","order_status")).setView(sv).setNegativeButton("Close",null).create();
+        AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o)).setView(sv).setNegativeButton("Close",null).create();
         if(historicalSearch){
             if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o,true),false);
             label(body,"Historical search result • read-only",14,GRAY,false);
@@ -561,12 +581,15 @@ public class MainActivity extends Activity {
             String status=liveStatus(o);
             if(status.equals("pending"))btn(body,"Accept Order",()->{dlg.dismiss();confirmLiveStatus(o,"accepted","Accept Order");},true);
             if(status.equals("accepted"))btn(body,"Start Preparing",()->{dlg.dismiss();confirmLiveStatus(o,"preparing","Start Preparing");},true);
-            if(canEditFee(o)&&!status.equals("pending")){
-                btn(body,"Add / Edit Delivery Fee",()->{dlg.dismiss();editLiveFee(o);},false);
-                btn(body,"Confirm Payment Received",()->{dlg.dismiss();confirmLivePayment(o);},false);
+            if(!status.equals("pending")){
+                if(canEditFee(o))btn(body,"Add / Edit Delivery Fee",()->{dlg.dismiss();editLiveFee(o);},false);
+                if(canConfirmPayment(o))btn(body,"Confirm Payment Received",()->{dlg.dismiss();confirmLivePayment(o);},false);
             }
-            if(isPaid(o)&&!status.equals("cancelled")&&"owner".equals(cloudRole))btn(body,"Edit Delivery Fee",()->{dlg.dismiss();editPaidDeliveryFee(o);},false);
-            if(status.equals("preparing"))btn(body,"Out for Delivery",()->{dlg.dismiss();confirmLiveStatus(o,"out_for_delivery","Out for Delivery");},true);
+            if(!pickup&&isPaid(o)&&!status.equals("cancelled")&&"owner".equals(cloudRole))btn(body,"Edit Delivery Fee",()->{dlg.dismiss();editPaidDeliveryFee(o);},false);
+            if(status.equals("preparing")){
+                String nextLabel=pickup?"Ready for Pickup":"Out for Delivery";
+                btn(body,nextLabel,()->{dlg.dismiss();confirmLiveStatus(o,"out_for_delivery",nextLabel);},true);
+            }
             if(status.equals("out_for_delivery"))btn(body,"Complete Order",()->{if(!isPaid(o)){toast("Confirm payment before completing.");return;}dlg.dismiss();confirmLiveStatus(o,"completed","Complete Order");},true);
             if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o),false);
         }else label(body,"Sync is unavailable. Processing disabled until refreshed.",14,GRAY,false);
@@ -584,7 +607,7 @@ public class MainActivity extends Activity {
         JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
         if(items==null||items.length()==0)throw new Exception("Missing order items");
         String number=first(o,"receipt_number","order_number");if(number.isEmpty())throw new Exception("Missing receipt number");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nReceipt No.: "+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+"\nDelivery Address:\n"+display(o,"delivery_address")+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nReceipt No.: "+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"\nOrder Type:\nWalk-in (Self Pickup)":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
         long sum=0;
         for(int i=0;i<items.length();i++){
             JSONObject item=items.getJSONObject(i);int qty=Integer.parseInt(first(item,"quantity","qty"));if(qty<=0)throw new Exception("Invalid quantity");
@@ -595,7 +618,7 @@ public class MainActivity extends Activity {
             b.append(display(item,"product_name","name")).append("\n").append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal)throw new Exception("Items do not match order subtotal");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(display(o,"payment_method")).append("\n--------------------------------\nThank you po!\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(paymentLabel(o)).append("\n--------------------------------\nThank you po!\n").toString();
     }
     boolean validReceiptSource(JSONObject o,boolean historicalSearch){
         if(!historicalSearch)return validLiveOrder(o);
@@ -831,7 +854,7 @@ public class MainActivity extends Activity {
         root=vertical();root.setBackgroundColor(WHITE);setContentView(root);
         LinearLayout head=row();head.setPadding(dp(16),dp(12),dp(16),dp(8));ImageView logo=new ImageView(this);logo.setImageResource(com.teakap.orders.R.drawable.teakap_leaf);head.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView title=text("Tea Kap",25,INK,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(text(cloudFresh?"LIVE":"OFFLINE",12,GRAY,true));add(root,head);
         TextView statusLabel=text(cloudMessage,12,GRAY,false);statusLabel.setPadding(dp(16),0,dp(16),dp(8));add(root,statusLabel);
-        if(screen.equals("Orders")){LinearLayout tabs=row();for(int i=0;i<states.length;i++){final int n=i;LinearLayout item=vertical();FrameLayout tabLabel=new FrameLayout(this);TextView t=text(liveMode&&i==2?"Delivery":states[i],13,tab==i?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(17),0,dp(10));tabLabel.addView(t,new FrameLayout.LayoutParams(-1,-2));int count=0;if(liveMode){for(int j=0;j<liveOrders.length();j++){JSONObject o=liveOrders.optJSONObject(j);if(o!=null&&liveTab(o)==i)count++;}}else for(Order o:orders)if(o.status==i)count++;if(i<2&&count>0){TextView number=text(count>99?"99+":String.valueOf(count),10,WHITE,true);number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);number.setBackground(bg(0xffe53935,12));number.setMinWidth(dp(19));number.setPadding(dp(4),0,dp(4),0);FrameLayout.LayoutParams badgeParams=new FrameLayout.LayoutParams(-2,dp(19),Gravity.TOP|Gravity.RIGHT);badgeParams.topMargin=dp(1);badgeParams.rightMargin=dp(3);tabLabel.addView(number,badgeParams);tabLabel.setContentDescription(states[i]+", "+count+" orders");}add(item,tabLabel);View line=new View(this);line.setBackgroundColor(tab==i?GREEN:0xffe7ebe8);item.addView(line,new LinearLayout.LayoutParams(-1,dp(3)));item.setOnClickListener(v->{tab=n;render();});tabs.addView(item,new LinearLayout.LayoutParams(0,-2,1));}add(root,tabs);}
+        if(screen.equals("Orders")){LinearLayout tabs=row();for(int i=0;i<states.length;i++){final int n=i;LinearLayout item=vertical();FrameLayout tabLabel=new FrameLayout(this);TextView t=text(liveMode&&i==2?"Ready":states[i],13,tab==i?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(17),0,dp(10));tabLabel.addView(t,new FrameLayout.LayoutParams(-1,-2));int count=0;if(liveMode){for(int j=0;j<liveOrders.length();j++){JSONObject o=liveOrders.optJSONObject(j);if(o!=null&&liveTab(o)==i)count++;}}else for(Order o:orders)if(o.status==i)count++;if(i<2&&count>0){TextView number=text(count>99?"99+":String.valueOf(count),10,WHITE,true);number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);number.setBackground(bg(0xffe53935,12));number.setMinWidth(dp(19));number.setPadding(dp(4),0,dp(4),0);FrameLayout.LayoutParams badgeParams=new FrameLayout.LayoutParams(-2,dp(19),Gravity.TOP|Gravity.RIGHT);badgeParams.topMargin=dp(1);badgeParams.rightMargin=dp(3);tabLabel.addView(number,badgeParams);tabLabel.setContentDescription(states[i]+", "+count+" orders");}add(item,tabLabel);View line=new View(this);line.setBackgroundColor(tab==i?GREEN:0xffe7ebe8);item.addView(line,new LinearLayout.LayoutParams(-1,dp(3)));item.setOnClickListener(v->{tab=n;render();});tabs.addView(item,new LinearLayout.LayoutParams(0,-2,1));}add(root,tabs);}
         ScrollView scroll=new ScrollView(this);content=vertical();content.setPadding(dp(16),dp(18),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         if(screen.equals("Orders"))showOrders();else if(screen.equals("Sales"))showSales();else if(screen.equals("History"))showHistory();else showSettings();
         LinearLayout nav=row();nav.setPadding(dp(4),dp(4),dp(4),dp(8));for(String name:new String[]{"Orders","Sales","History","Settings"}){TextView t=text(name.equals("Settings")?"⚙\nSettings":name.equals("Orders")?"▤\nOrders":name.equals("Sales")?"▥\nSales":"◷\nHistory",14,screen.equals(name)?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));t.setOnClickListener(v->{screen=name;render();});nav.addView(t,new LinearLayout.LayoutParams(0,-2,1));}add(root,nav);
