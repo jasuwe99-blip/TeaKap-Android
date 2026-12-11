@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
     final TimeZone historyZone=TimeZone.getTimeZone("Asia/Manila");
     String historyFrom="",historyTo="",historyTitle="";
     JSONArray historyRows=new JSONArray();
-    boolean historyLoading=false,historyMore=false,historyFailed=false;
+    boolean historyLoading=false,historyMore=false,historyFailed=false,historyCopiesOnly=false;
     int historyGeneration=0;
     Date orderCreatedDate(JSONObject o){
         String raw=first(o,"created_at");
@@ -293,7 +293,7 @@ public class MainActivity extends Activity {
         historyFrom=historyDate(start.getTime(),"yyyy-MM-dd");historyTo=historyDate(end.getTime(),"yyyy-MM-dd");
         historyTitle=historyDate(start.getTime(),mode==0?"MMM d, yyyy":mode==1?"MMMM yyyy":"yyyy");
         historyGeneration++;historyRows=new JSONArray();historyLoading=false;historyMore=false;historyFailed=false;
-        loadHistoryPage();
+        if(historyCopiesOnly)render();else loadHistoryPage();
     }
     void loadHistoryPage(){
         if(historyLoading||historyFrom.isEmpty()||cloudToken.isEmpty())return;
@@ -318,13 +318,18 @@ public class MainActivity extends Activity {
         },"TeaKap-history-search").start();
     }
     void historySearchControls(){
+        LinearLayout filters=row();
+        Button live=button("Live Orders",()->{if(historyCopiesOnly){historyCopiesOnly=false;resetHistoryForSession();render();}},!historyCopiesOnly);
+        Button copies=button("Copy Orders",()->{if(!historyCopiesOnly){historyCopiesOnly=true;resetHistoryForSession();render();}},historyCopiesOnly);
+        filters.addView(live,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams right=new LinearLayout.LayoutParams(0,-2,1);right.leftMargin=dp(8);filters.addView(copies,right);add(content,filters);gap(content,8);
         LinearLayout tools=row();tools.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title=text(cloudFresh?"Live orders":"Last received orders",14,GRAY,true);
+        TextView title=text(historyCopiesOnly?"Completed copies":cloudFresh?"Live history":"Last received orders",14,GRAY,true);
         tools.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         Button search=button("Search date",()->pickHistoryDate(),false);
         search.setContentDescription("Search orders by date, month or year");
         tools.addView(search,new LinearLayout.LayoutParams(-2,-2));add(content,tools);gap(content,6);
-        label(content,"Order placed date and time · Philippine time",12,GRAY,false);
+        label(content,(historyCopiesOnly?"Copy completion date and time":"Order placed date and time")+" · Philippine time",12,GRAY,false);
         if(!historyFrom.isEmpty()){
             gap(content,6);label(content,"Showing: "+historyTitle,15,GREEN,true);
             btn(content,"Clear search / All recent orders",()->{resetHistoryForSession();render();},false);
@@ -336,6 +341,11 @@ public class MainActivity extends Activity {
         if(cloudToken.isEmpty()){label(content,"Authorize this phone",18,INK,true);gap(content,8);label(content,"Use your Tea Kap account once to receive private customer orders automatically.",14,GRAY,false);gap(content,8);btn(content,"Authorize Device",()->connectWebsite(),true);return;}
         if(history)historySearchControls();
         boolean searched=history&&!historyFrom.isEmpty();
+        if(history&&historyCopiesOnly){
+            gap(content,12);
+            if(!showCompletedCopies(searched))label(content,searched?"No copied orders found for this date.":"No copied orders yet.",16,GRAY,false);
+            return;
+        }
         if(!history)label(content,cloudFresh?"Live orders":"Last received orders • sync failed",14,GRAY,true);
         gap(content,12);boolean found=false;
         JSONArray shown=searched?historyRows:liveOrders;
@@ -368,7 +378,7 @@ public class MainActivity extends Activity {
             label(card,paymentLabel(o)+" · "+display(o,"payment_status"),14,GRAY,false);
             btn(card,"View Order",()->liveDetails(o,searched),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
         }
-        if((history||tab==3)&&showCompletedCopies(searched))found=true;
+        if(!history&&tab==3&&showCompletedCopies(false))found=true;
         if(!found&&(!searched||(!historyLoading&&!historyFailed)))label(content,searched?"No orders found for this date.":"No orders in this section",16,GRAY,false);
         if(searched&&historyMore&&!historyLoading&&!historyFailed)btn(content,"Load more orders",()->loadHistoryPage(),false);
     }
