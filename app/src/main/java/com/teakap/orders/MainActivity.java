@@ -29,6 +29,10 @@ public class MainActivity extends Activity {
     String screen="Orders"; int tab=0, next=1, volume=80; boolean silent=false,vibrate=true,testing=false;
     ToneGenerator tone; MediaPlayer customPlayer; String printer=""; long testUntil=0;
     static final int PICK_ALARM_MP3=42;
+    static final int SAVE_RECEIPT_JPG=43;
+    Bitmap pendingReceiptPhoto;
+    String pendingReceiptToken="";
+    boolean savingReceiptPhoto=false;
     static final long MAX_ALARM_BYTES=20L*1024*1024;
     boolean customSoundFailed=false, importingSound=false;
     // Live preview uses the same authenticated API as the owner website.
@@ -476,7 +480,7 @@ public class MainActivity extends Activity {
         ScrollView sv=new ScrollView(this);sv.addView(body);
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+display(o,"status","order_status")).setView(sv).setNegativeButton("Close",null).create();
         if(historicalSearch){
-            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o),false);
+            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o,true),false);
             label(body,"Historical search result • read-only",14,GRAY,false);
         }else if(cloudFresh){
             String status=liveStatus(o);
@@ -518,13 +522,96 @@ public class MainActivity extends Activity {
         if(sum!=subtotal)throw new Exception("Items do not match order subtotal");
         return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(display(o,"payment_method")).append("\n--------------------------------\nThank you po!\n").toString();
     }
-    void showLiveReceipt(JSONObject o){
-        if(!validLiveOrder(o))return;
+    boolean validReceiptSource(JSONObject o,boolean historicalSearch){
+        if(!historicalSearch)return validLiveOrder(o);
+        if(!liveMode||cloudToken.isEmpty()||!cloudToken.equals(DeviceSession.load(this).optString("token"))){
+            toast("Reconnect to view this receipt.");return false;
+        }
+        String id=first(o,"id","order_id");
+        try{UUID.fromString(id);}catch(Exception e){toast("Invalid order ID.");return false;}
+        JSONObject current=currentLiveOrder(id);
+        if(current!=null&&!current.toString().equals(o.toString())){
+            toast("Order has changed. Refresh its history before downloading.");return false;
+        }
+        for(int i=0;i<historyRows.length();i++){
+            JSONObject row=historyRows.optJSONObject(i);
+            if(row!=null&&id.equals(first(row,"id","order_id"))&&row.toString().equals(o.toString()))return true;
+        }
+        toast("Refresh order history and reopen this receipt.");return false;
+    }
+    void showLiveReceipt(JSONObject o){showLiveReceipt(o,false);}
+    void showLiveReceipt(JSONObject o,boolean historicalSearch){
+        if(!validReceiptSource(o,historicalSearch))return;
         try{
             String message=liveReceiptText(o);
-            ScrollView scroll=new ScrollView(this);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(receiptBitmap(message));scroll.addView(image,new ScrollView.LayoutParams(-1,-2));
-            new AlertDialog.Builder(this).setTitle("Receipt preview · "+paperSizeLabel()+" roll").setView(scroll).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->{if(validLiveOrder(o))print(message);}).show();
+            Bitmap photo=receiptBitmap(message);
+            ScrollView scroll=new ScrollView(this);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(photo);scroll.addView(image,new ScrollView.LayoutParams(-1,-2));
+            AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Receipt preview · "+paperSizeLabel()+" roll").setView(scroll).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->{if(validReceiptSource(o,historicalSearch))print(message);});
+            boolean completed=liveTab(o)==3&&isPaid(o);
+            if(completed)builder.setNeutralButton("↓ Photo",null);
+            AlertDialog dialog=builder.show();
+            if(completed){
+                Button download=dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+                download.setContentDescription("Download receipt photo (JPG)");
+                download.setOnClickListener(v->{if(validReceiptSource(o,historicalSearch))saveReceiptPhoto(o,photo);});
+            }
         }catch(Exception e){toast("Receipt unavailable: order amounts or items could not be verified.");}
+    }
+    void saveReceiptPhoto(JSONObject o,Bitmap photo){
+        if(liveTab(o)!=3||!isPaid(o))return;
+        if(savingReceiptPhoto||pendingReceiptPhoto!=null){toast("A receipt download is already in progress.");return;}
+        String number=first(o,"receipt_number","order_number").replaceAll("[^A-Za-z0-9._-]","_");
+        if(number.length()>80)number=number.substring(0,80);
+        String filename="TeaKap-Receipt-"+number+".jpg";
+        if(Build.VERSION.SDK_INT>=29){
+            savingReceiptPhoto=true;
+            new Thread(()->{
+                android.net.Uri uri=null;
+                try{
+                    ContentValues values=new ContentValues();
+                    values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,filename);
+                    values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+                    values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Tea Kap");
+                    values.put(android.provider.MediaStore.Images.Media.IS_PENDING,1);
+                    uri=getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+                    if(uri==null)throw new IOException("Could not create photo");
+                    writeReceiptJpeg(uri,photo);
+                    ContentValues ready=new ContentValues();
+                    ready.put(android.provider.MediaStore.Images.Media.IS_PENDING,0);
+                    if(getContentResolver().update(uri,ready,null,null)!=1)throw new IOException("Could not publish photo");
+                    runOnUiThread(()->{savingReceiptPhoto=false;toast("Receipt saved to Gallery / Tea Kap (JPG).");});
+                }catch(Exception e){
+                    if(uri!=null)try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}
+                    runOnUiThread(()->{savingReceiptPhoto=false;toast("Receipt download failed. Please try again.");});
+                }
+            },"TeaKap-receipt-photo").start();
+        }else{
+            Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            save.addCategory(Intent.CATEGORY_OPENABLE);save.setType("image/jpeg");
+            save.putExtra(Intent.EXTRA_TITLE,filename);
+            pendingReceiptPhoto=photo;pendingReceiptToken=cloudToken;
+            try{startActivityForResult(save,SAVE_RECEIPT_JPG);}
+            catch(ActivityNotFoundException e){pendingReceiptPhoto=null;pendingReceiptToken="";toast("No file-saving application available.");}
+        }
+    }
+    void writeReceiptJpeg(android.net.Uri uri,Bitmap photo)throws IOException{
+        try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+            if(out==null||!photo.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException("Could not write JPG");
+            out.flush();
+        }
+    }
+    void finishReceiptPhoto(int result,Intent data){
+        Bitmap photo=pendingReceiptPhoto;String token=pendingReceiptToken;
+        pendingReceiptPhoto=null;pendingReceiptToken="";
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        if(photo==null||token.isEmpty()||!token.equals(DeviceSession.load(this).optString("token"))){
+            toast("Reopen the receipt to download it again.");return;
+        }
+        android.net.Uri uri=data.getData();savingReceiptPhoto=true;
+        new Thread(()->{
+            try{writeReceiptJpeg(uri,photo);runOnUiThread(()->{savingReceiptPhoto=false;toast("Receipt photo saved (JPG).");});}
+            catch(Exception e){runOnUiThread(()->{savingReceiptPhoto=false;toast("Receipt download failed. Please try again.");});}
+        },"TeaKap-receipt-photo").start();
     }
     void loadLiveSales(String period){
         if(!liveMode||cloudToken.isEmpty()||!cloudFresh){toast("Connect website first.");return;}
@@ -593,6 +680,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==SAVE_RECEIPT_JPG){finishReceiptPhoto(result,data);return;}
         if(request==PICK_ALARM_MP3&&result==RESULT_OK&&data!=null&&data.getData()!=null)importAlarmMp3(data.getData());
     }
     void importAlarmMp3(android.net.Uri uri){
