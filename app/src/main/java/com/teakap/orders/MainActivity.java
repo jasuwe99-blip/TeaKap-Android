@@ -458,6 +458,68 @@ public class MainActivity extends Activity {
             }catch(Exception e){fee.setError("Enter a valid non-negative fee with up to 2 decimals.");}
         }));d.show();
     }
+    // Display saved order options as staff-readable text, never as raw JSON or IDs.
+    String optionText(JSONObject option,String... keys){
+        for(String key:keys){
+            Object value=option.opt(key);
+            if(value instanceof String||value instanceof Number){
+                String text=value.toString().trim();
+                if(!text.isEmpty())return text;
+            }
+        }
+        return "";
+    }
+    ArrayList<String> readableOrderOptions(JSONObject item){
+        ArrayList<String> lines=new ArrayList<>();
+        Object raw=item.opt("selected_options");
+        String sugar=optionText(item,"sugar_level");
+        String selectedSugar="";
+        boolean unreadable=false;
+        JSONArray choices=null;
+        try{
+            if(raw instanceof String){
+                String stored=((String)raw).trim();
+                raw=stored.isEmpty()?null:new JSONTokener(stored).nextValue();
+            }
+            if(raw instanceof JSONArray)choices=(JSONArray)raw;
+            else if(raw instanceof JSONObject){
+                JSONObject single=(JSONObject)raw;
+                if(single.length()>0){
+                    if(single.has("name")||single.has("option_name"))choices=new JSONArray().put(single);
+                    else unreadable=true;
+                }
+            }else if(raw!=null&&raw!=JSONObject.NULL)unreadable=true;
+        }catch(Exception e){unreadable=true;}
+        if(choices!=null){
+            for(int i=0;i<choices.length();i++){
+                JSONObject option=choices.optJSONObject(i);
+                if(option==null){unreadable=true;continue;}
+                String name=optionText(option,"name","option_name");
+                String group=optionText(option,"group","group_name");
+                if(name.isEmpty()){unreadable=true;continue;}
+                if(group.equalsIgnoreCase("2nd Flavor"))group="Second Flavor";
+                String normalized=group.toLowerCase(Locale.ROOT).replaceAll("[^a-z]","");
+                if(normalized.equals("sugar")||normalized.equals("sugarlevel")){
+                    selectedSugar=name;group="Sugar Level";
+                }
+                String line=(group.isEmpty()?"Option":group)+": "+name;
+                String price=optionText(option,"extra_price");
+                if(!price.isEmpty()){
+                    try{
+                        BigDecimal amount=new BigDecimal(price);
+                        if(amount.signum()!=0)line+=" ("+(amount.signum()>0?"+":"−")+"₱"+amount.abs().setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()+")";
+                    }catch(NumberFormatException e){line+=" (extra price unavailable)";}
+                }
+                lines.add(line);
+            }
+        }
+        if(!sugar.isEmpty()){
+            if(selectedSugar.isEmpty())lines.add(0,"Sugar Level: "+sugar);
+            else if(!sugar.equalsIgnoreCase(selectedSugar))lines.add("Recorded sugar: "+sugar+" (please verify)");
+        }
+        if(unreadable)lines.add("Some choices could not be displayed. Check the original order before preparing.");
+        return lines;
+    }
     void liveDetails(JSONObject o){liveDetails(o,false);}
     void liveDetails(JSONObject o,boolean historicalSearch){
         LinearLayout body=vertical();body.setPadding(dp(20),dp(12),dp(20),dp(12));
@@ -474,7 +536,20 @@ public class MainActivity extends Activity {
         if(!destination.isEmpty())btn(body,"Copy Address",()->{android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);if(cm!=null){cm.setPrimaryClip(ClipData.newPlainText("Delivery address",addr.isEmpty()?gps:addr));toast("Address copied");}},false);
         if(!first(o,"payment_reference").isEmpty())label(body,"Payment reference: "+first(o,"payment_reference"),14,GRAY,false);
         gap(body,12);JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
-        if(items!=null){for(int i=0;i<items.length();i++){JSONObject item=items.optJSONObject(i);if(item!=null){label(body,display(item,"quantity","qty")+" × "+display(item,"product_name","name")+"  "+peso(item,"unit_price"),15,INK,false);String sugar=first(item,"sugar_level");if(!sugar.isEmpty())label(body,"Sugar: "+sugar,13,GRAY,false);String options=first(item,"selected_options");if(!options.isEmpty()&&!options.equals("[]")&&!options.equals("{}"))label(body,"Options: "+options,13,GRAY,false);}}}
+        if(items!=null){
+            for(int i=0;i<items.length();i++){
+                JSONObject item=items.optJSONObject(i);
+                if(item==null)continue;
+                LinearLayout itemBlock=vertical();
+                label(itemBlock,display(item,"quantity","qty")+" × "+display(item,"product_name","name")+"  "+peso(item,"unit_price"),15,INK,true);
+                for(String choice:readableOrderOptions(item)){
+                    TextView detail=text(choice,13,INK,false);
+                    detail.setPadding(dp(12),dp(2),0,0);
+                    add(itemBlock,detail);
+                }
+                add(body,itemBlock);gap(body,12);
+            }
+        }
         else label(body,"Order items not included in API response.",14,GRAY,false);
         gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
