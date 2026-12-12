@@ -589,6 +589,18 @@ public class MainActivity extends Activity {
         gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o)).setView(sv).setNegativeButton("Close",null).create();
+        if(!historicalSearch&&liveTab(o)>=1&&liveTab(o)<=3){
+            btn(body,"Add / Edit Delivery Fee (optional)",()->{
+                if(!cloudFresh){toast("Reconnect to update the delivery fee.");return;}
+                if(isPaid(o)){
+                    if("owner".equals(cloudRole)){dlg.dismiss();editPaidDeliveryFee(o);}
+                    else new AlertDialog.Builder(this).setTitle("Paid order — delivery fee")
+                        .setMessage("Only the owner can correct a confirmed payment. To change the fee without modifying the original order or sales, use Copy Order.")
+                        .setNegativeButton("Close",null).setPositiveButton("Copy Order",(a,b)->{dlg.dismiss();askCopyPin(o);}).show();
+                }else if(canEditFee(o)){dlg.dismiss();editLiveFee(o);}
+                else toast("This order's fee cannot be changed. Use Copy Order instead.");
+            },false);
+        }
         if(historicalSearch){
             if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o,true),false);
             label(body,"Historical search result • read-only",14,GRAY,false);
@@ -597,10 +609,8 @@ public class MainActivity extends Activity {
             if(status.equals("pending"))btn(body,"Accept Order",()->{dlg.dismiss();confirmLiveStatus(o,"accepted","Accept Order");},true);
             if(status.equals("accepted"))btn(body,"Start Preparing",()->{dlg.dismiss();confirmLiveStatus(o,"preparing","Start Preparing");},true);
             if(!status.equals("pending")){
-                if(canEditFee(o))btn(body,"Add / Edit Delivery Fee (optional)",()->{dlg.dismiss();editLiveFee(o);},false);
                 if(canConfirmPayment(o))btn(body,"Confirm Payment Received",()->{dlg.dismiss();confirmLivePayment(o);},false);
             }
-            if(isPaid(o)&&!status.equals("cancelled")&&"owner".equals(cloudRole))btn(body,"Edit Delivery Fee",()->{dlg.dismiss();editPaidDeliveryFee(o);},false);
             if(status.equals("preparing")){
                 String nextLabel=pickup?"Ready for Pickup":"Out for Delivery";
                 btn(body,nextLabel,()->{dlg.dismiss();confirmLiveStatus(o,"out_for_delivery",nextLabel);},true);
