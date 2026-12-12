@@ -471,7 +471,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).setPositiveButton("Payment received",(d,w)->liveMutation(o,"confirm_payment",new JSONObject(),Math.max(0,liveTab(o)),null)).show();
     }
     void editPaidDeliveryFee(JSONObject o){
-        if(!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
+        if(!isPaid(o)||!Arrays.asList("owner","staff").contains(cloudRole)||!validLiveOrder(o))return;
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         label(form,"Correct the recorded fee only if the corrected total matches the amount actually received or a refund has already been made. Sales and receipt totals will be corrected together.",14,GRAY,false);
         EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");
@@ -593,10 +593,8 @@ public class MainActivity extends Activity {
             btn(body,"Add / Edit Delivery Fee (optional)",()->{
                 if(!cloudFresh){toast("Reconnect to update the delivery fee.");return;}
                 if(isPaid(o)){
-                    if("owner".equals(cloudRole)){dlg.dismiss();editPaidDeliveryFee(o);}
-                    else new AlertDialog.Builder(this).setTitle("Paid order — delivery fee")
-                        .setMessage("Only the owner can correct a confirmed payment. To change the fee without modifying the original order or sales, use Copy Order.")
-                        .setNegativeButton("Close",null).setPositiveButton("Copy Order",(a,b)->{dlg.dismiss();askCopyPin(o);}).show();
+                    if(Arrays.asList("owner","staff").contains(cloudRole)){dlg.dismiss();editPaidDeliveryFee(o);}
+                    else toast("Owner or staff authorization required.");
                 }else if(canEditFee(o)){dlg.dismiss();editLiveFee(o);}
                 else toast("This order's fee cannot be changed. Use Copy Order instead.");
             },false);
