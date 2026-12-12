@@ -398,7 +398,7 @@ public class MainActivity extends Activity {
     boolean isPaid(JSONObject o){return "paid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean isUnpaid(JSONObject o){return "unpaid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean canConfirmPayment(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
-    boolean canEditFee(JSONObject o){return canConfirmPayment(o);}
+    boolean canEditFee(JSONObject o){return "owner".equals(cloudRole)&&canConfirmPayment(o);}
     void liveMutation(JSONObject o,String action,JSONObject payload,int targetTab,Runnable after){
         if(!validLiveOrder(o))return;
         final int epoch=cloudEpoch;final String k=cloudKey,t=cloudToken;
@@ -471,7 +471,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).setPositiveButton("Payment received",(d,w)->liveMutation(o,"confirm_payment",new JSONObject(),Math.max(0,liveTab(o)),null)).show();
     }
     void editPaidDeliveryFee(JSONObject o){
-        if(!isPaid(o)||!Arrays.asList("owner","staff").contains(cloudRole)||!validLiveOrder(o))return;
+        if(!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         label(form,"Correct the recorded fee only if the corrected total matches the amount actually received or a refund has already been made. Sales and receipt totals will be corrected together.",14,GRAY,false);
         EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");
@@ -591,16 +591,17 @@ public class MainActivity extends Activity {
         AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o)).setView(sv).setNegativeButton("Close",null).create();
         if(!historicalSearch&&liveTab(o)>=1&&liveTab(o)<=3){
             btn(body,"Add / Edit Delivery Fee (optional)",()->{
+                if(!"owner".equals(cloudRole)){
+                    dlg.dismiss();askCopyPin(o);return;
+                }
                 if(!cloudFresh){toast("Reconnect to update the delivery fee.");return;}
-                if(isPaid(o)){
-                    if(Arrays.asList("owner","staff").contains(cloudRole)){dlg.dismiss();editPaidDeliveryFee(o);}
-                    else toast("Owner or staff authorization required.");
-                }else if(canEditFee(o)){dlg.dismiss();editLiveFee(o);}
+                if(isPaid(o)){dlg.dismiss();editPaidDeliveryFee(o);}
+                else if(canEditFee(o)){dlg.dismiss();editLiveFee(o);}
                 else toast("This order's fee cannot be changed. Use Copy Order instead.");
             },false);
         }
         if(historicalSearch){
-            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o,true),false);
+
             label(body,"Historical search result • read-only",14,GRAY,false);
         }else if(cloudFresh){
             String status=liveStatus(o);
@@ -614,8 +615,12 @@ public class MainActivity extends Activity {
                 btn(body,nextLabel,()->{dlg.dismiss();confirmLiveStatus(o,"out_for_delivery",nextLabel);},true);
             }
             if(status.equals("out_for_delivery"))btn(body,"Complete Order",()->{if(!isPaid(o)){toast("Confirm payment before completing.");return;}dlg.dismiss();confirmLiveStatus(o,"completed","Complete Order");},true);
-            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o),false);
+
         }else label(body,"Sync is unavailable. Processing disabled until refreshed.",14,GRAY,false);
+        if(historicalSearch||cloudFresh){
+            btn(body,isPaid(o)&&!liveStatus(o).equals("cancelled")?"Receipt Preview / Print":"Order Summary Preview / Print",()->showLiveReceipt(o,historicalSearch),false);
+            btn(body,"Download Receipt Photo (JPG)",()->downloadLivePhoto(o,historicalSearch),false);
+        }
         if(liveTab(o)>=1&&liveTab(o)<=3)btn(body,"Copy Order",()->{dlg.dismiss();askCopyPin(o);},false);
         dlg.show();
     }
@@ -625,13 +630,13 @@ public class MainActivity extends Activity {
         return value.movePointRight(2).longValueExact();
     }
     String liveReceiptText(JSONObject o)throws Exception{
-        if(!isPaid(o))throw new Exception("Payment not confirmed");
+        boolean paid=isPaid(o)&&!liveStatus(o).equals("cancelled");
         long subtotal=exactCents(o,"subtotal"),fee=exactCents(o,"delivery_fee"),total=exactCents(o,"total","total_amount");
         if(Math.addExact(subtotal,fee)!=total)throw new Exception("Order totals do not match");
         JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
         if(items==null||items.length()==0)throw new Exception("Missing order items");
         String number=first(o,"receipt_number","order_number");if(number.isEmpty())throw new Exception("Missing receipt number");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nReceipt No.: "+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"\nOrder Type:\nWalk-in (Self Pickup)":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\n"+(paid?"Receipt No.: ":"Order Summary - NOT PROOF OF PAYMENT\nOrder No.: ")+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"\nOrder Type:\nWalk-in (Self Pickup)":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
         long sum=0;
         for(int i=0;i<items.length();i++){
             JSONObject item=items.getJSONObject(i);int qty=Integer.parseInt(first(item,"quantity","qty"));if(qty<=0)throw new Exception("Invalid quantity");
@@ -642,7 +647,7 @@ public class MainActivity extends Activity {
             b.append(display(item,"product_name","name")).append("\n").append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal)throw new Exception("Items do not match order subtotal");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(paymentLabel(o)).append("\n--------------------------------\nThank you po!\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(paymentLabel(o)).append(paid?"":liveStatus(o).equals("cancelled")?"\nCANCELLED - NOT PROOF OF PAYMENT":"\nPayment not confirmed - NOT PROOF OF PAYMENT").append("\n--------------------------------\nThank you po!\n").toString();
     }
     boolean validReceiptSource(JSONObject o,boolean historicalSearch){
         if(!historicalSearch)return validLiveOrder(o);
@@ -669,21 +674,23 @@ public class MainActivity extends Activity {
             Bitmap photo=receiptBitmap(message);
             ScrollView scroll=new ScrollView(this);ImageView image=new ImageView(this);image.setAdjustViewBounds(true);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(photo);scroll.addView(image,new ScrollView.LayoutParams(-1,-2));
             AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Receipt preview · "+paperSizeLabel()+" roll").setView(scroll).setNegativeButton("Close",null).setPositiveButton("Print",(a,b)->{if(validReceiptSource(o,historicalSearch))print(message);});
-            boolean completed=liveTab(o)==3&&isPaid(o);
-            if(completed)builder.setNeutralButton("↓ Photo",null);
+            builder.setNeutralButton("↓ Photo",null);
             AlertDialog dialog=builder.show();
-            if(completed){
+            {
                 Button download=dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
                 download.setContentDescription("Download receipt photo (JPG)");
                 download.setOnClickListener(v->{if(validReceiptSource(o,historicalSearch))saveReceiptPhoto(o,photo);});
             }
         }catch(Exception e){toast("Receipt unavailable: order amounts or items could not be verified.");}
     }
+    void downloadLivePhoto(JSONObject o,boolean historicalSearch){
+        if(!validReceiptSource(o,historicalSearch))return;
+        try{saveReceiptPhoto(o,receiptBitmap(liveReceiptText(o)));}catch(Exception e){toast("Receipt unavailable: verify order amounts and items.");}
+    }
     void saveReceiptPhoto(JSONObject o,Bitmap photo){
-        if(liveTab(o)!=3||!isPaid(o))return;
         String number=first(o,"receipt_number","order_number").replaceAll("[^A-Za-z0-9._-]","_");
         if(number.length()>80)number=number.substring(0,80);
-        saveReceiptPhotoNamed("TeaKap-Receipt-"+number+".jpg",photo);
+        saveReceiptPhotoNamed((isPaid(o)&&!liveStatus(o).equals("cancelled")?"TeaKap-Receipt-":"TeaKap-Order-")+number+".jpg",photo);
     }
     void saveReceiptPhotoNamed(String filename,Bitmap photo){
         if(savingReceiptPhoto||pendingReceiptPhoto!=null){toast("A receipt download is already in progress.");return;}
@@ -1001,7 +1008,9 @@ public class MainActivity extends Activity {
         return new JSONArray(new String(cipher.doFinal(android.util.Base64.decode(sealed.getString("data"),android.util.Base64.NO_WRAP)),StandardCharsets.UTF_8));
     }
     void saveCompletedCopy(JSONObject order)throws Exception{
-        JSONArray all=readCompletedCopies();all.put(order);
+        JSONArray all=readCompletedCopies();all.put(order);writeCompletedCopies(all);
+    }
+    void writeCompletedCopies(JSONArray all)throws Exception{
         byte[] plain=all.toString().getBytes(StandardCharsets.UTF_8);
         if(plain.length>8*1024*1024)throw new IOException("Local copies storage full");
         javax.crypto.Cipher cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,copyStorageKey(true));
@@ -1057,8 +1066,50 @@ public class MainActivity extends Activity {
         }
         JSONArray items=o.optJSONArray("items");if(items!=null)for(int i=0;i<items.length();i++){JSONObject item=items.optJSONObject(i);if(item==null)continue;gap(body,8);label(body,copyQuantity(item)+" × "+display(item,"product_name")+" · "+peso(item,"unit_price"),15,INK,true);for(String choice:readableOrderOptions(item))label(body,choice,13,INK,false);}
         gap(body,8);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total"),18,INK,true);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog details=new AlertDialog.Builder(this).setTitle("Copy Order (Demo)").setView(scroll).setNegativeButton("Close",null).create();
+        btn(body,"Add / Edit Delivery Fee (optional)",()->editCompletedCopyFee(o,details),false);
         btn(body,"Receipt Preview / Print",()->showCopyReceipt(o),false);
-        ScrollView scroll=new ScrollView(this);scroll.addView(body);new AlertDialog.Builder(this).setTitle("Copy Order (Demo)").setView(scroll).setNegativeButton("Close",null).show();
+        btn(body,"Download Receipt Photo (JPG)",()->downloadCopyPhoto(o),false);
+        details.show();
+    }
+    void editCompletedCopyFee(JSONObject o,AlertDialog details){
+        final String token=cloudToken;
+        if(!copySessionValid(token)){toast("Reconnect this device first.");return;}
+        LinearLayout form=vertical();form.setPadding(dp(20),dp(10),dp(20),dp(10));
+        label(form,"Optional for delivery and walk-in. Only this copied order changes.",14,GRAY,false);
+        EditText fee=copyField(form,"Delivery fee (₱)",first(o,"delivery_fee"),android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("Delivery fee").setView(form).setNegativeButton("Cancel",null).setNeutralButton("Zero",null).setPositiveButton("Save",null).create();
+        Runnable save=()->{
+            if(!copySessionValid(token)){d.dismiss();toast("Device authorization changed.");return;}
+            try{
+                String raw=fee.getText().toString().trim();long amount=raw.isEmpty()?0:copyCents(raw);
+                JSONArray all=readCompletedCopies();String id=first(o,"copy_id");JSONObject updated=null;
+                for(int i=0;i<all.length();i++){
+                    JSONObject row=all.optJSONObject(i);
+                    if(row==null||!id.equals(first(row,"copy_id")))continue;
+                    long previous=exactCents(row,"delivery_fee"),subtotal=exactCents(row,"subtotal");
+                    if(previous!=exactCents(o,"delivery_fee")){d.dismiss();details.dismiss();render();showCopyDetails(row);toast("Copy changed. Review current fee.");return;}
+                    updated=new JSONObject(row.toString());
+                    if(previous!=amount){
+                        JSONArray audit=updated.optJSONArray("fee_changes");if(audit==null)audit=new JSONArray();
+                        audit.put(new JSONObject().put("time_ms",System.currentTimeMillis()).put("previous_fee",copyAmount(previous)).put("new_fee",copyAmount(amount)));
+                        updated.put("fee_changes",audit).put("delivery_fee",copyAmount(amount)).put("total",copyAmount(Math.addExact(subtotal,amount)));
+                        all.put(i,updated);writeCompletedCopies(all);
+                    }
+                    break;
+                }
+                if(updated==null){toast("Copied order not found.");return;}
+                d.dismiss();details.dismiss();render();showCopyDetails(updated);toast("Copied fee updated. Original sales unchanged.");
+            }catch(Exception e){fee.setError("Enter a valid fee, or try saving again.");}
+        };
+        d.setOnShowListener(v->{d.getButton(-1).setOnClickListener(w->save.run());d.getButton(-3).setOnClickListener(w->{fee.setText("0");save.run();});});
+        d.show();
+    }
+    void downloadCopyPhoto(JSONObject o){
+        if(!copySessionValid(cloudToken))return;
+        try{saveReceiptPhotoNamed("TeaKap-Order-"+first(o,"copy_id")+".jpg",receiptBitmap(copyReceiptText(o)));}
+        catch(Exception e){toast("Order summary unavailable.");}
     }
     void showCopyReceipt(JSONObject o){
         if(!copySessionValid(cloudToken))return;
