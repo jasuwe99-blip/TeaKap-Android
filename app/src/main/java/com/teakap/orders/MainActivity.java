@@ -618,7 +618,7 @@ public class MainActivity extends Activity {
 
         }else label(body,"Sync is unavailable. Processing disabled until refreshed.",14,GRAY,false);
         if(historicalSearch||cloudFresh){
-            btn(body,isPaid(o)&&!liveStatus(o).equals("cancelled")?"Receipt Preview / Print":"Order Summary Preview / Print",()->showLiveReceipt(o,historicalSearch),false);
+            if(isPaid(o))btn(body,"Receipt Preview / Print",()->showLiveReceipt(o,historicalSearch),false);
             btn(body,"Download Receipt Photo (JPG)",()->downloadLivePhoto(o,historicalSearch),false);
         }
         if(liveTab(o)>=1&&liveTab(o)<=3)btn(body,"Copy Order",()->{dlg.dismiss();askCopyPin(o);},false);
@@ -668,7 +668,7 @@ public class MainActivity extends Activity {
     }
     void showLiveReceipt(JSONObject o){showLiveReceipt(o,false);}
     void showLiveReceipt(JSONObject o,boolean historicalSearch){
-        if(!validReceiptSource(o,historicalSearch))return;
+        if(!isPaid(o)||!validReceiptSource(o,historicalSearch))return;
         try{
             String message=liveReceiptText(o);
             Bitmap photo=receiptBitmap(message);
