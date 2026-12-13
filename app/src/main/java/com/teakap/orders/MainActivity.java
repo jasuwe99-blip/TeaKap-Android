@@ -1052,7 +1052,7 @@ public class MainActivity extends Activity {
             b.append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal||Math.addExact(subtotal,fee)!=total)throw new Exception("Invalid totals");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment method: ").append(paymentLabel(o)).append("\n--------------------------------\nNot proof of payment\nThank you po!\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment method: ").append(paymentLabel(o)).append("\n--------------------------------\nThank you po!\n").toString();
     }
     void showCopyDetails(JSONObject o){
         if(!copySessionValid(cloudToken)){toast("Reconnect this device first.");return;}
