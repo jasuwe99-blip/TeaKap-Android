@@ -238,8 +238,8 @@ public class MainActivity extends Activity {
     JSONArray historyRows=new JSONArray();
     boolean historyLoading=false,historyMore=false,historyFailed=false,historyCopiesOnly=false;
     int historyGeneration=0;
-    Date orderCreatedDate(JSONObject o){
-        String raw=first(o,"created_at");
+    Date orderCreatedDate(JSONObject o){return parseOrderTimestamp(first(o,"created_at"));}
+    Date parseOrderTimestamp(String raw){
         if(raw.isEmpty())return null;
         String normalized=raw.trim().replace(' ','T');
         normalized=normalized.replaceFirst("(\\.\\d{3})\\d+","$1");
@@ -260,6 +260,18 @@ public class MainActivity extends Activity {
     String historyDate(Date date,String pattern){
         SimpleDateFormat f=new SimpleDateFormat(pattern,Locale.US);
         f.setTimeZone(historyZone);return f.format(date);
+    }
+    String advanceSchedule(JSONObject o){
+        String raw=first(o,"pickup_at","delivery_at");
+        if(raw.isEmpty())return "";
+        Date date=parseOrderTimestamp(raw);
+        String kind=!first(o,"pickup_at").isEmpty()?"Pickup":"Delivery";
+        return kind+": "+(date==null?"Schedule unavailable":historyDate(date,"MMM d, yyyy h:mm a"))+" (PH time)";
+    }
+    String fulfillmentLabel(JSONObject o){
+        if(!first(o,"pickup_at").isEmpty())return "ADVANCE ORDER - PICK UP";
+        if(!first(o,"delivery_at").isEmpty())return "ADVANCE ORDER - DELIVERY";
+        return isSelfPickup(o)?"WALK-IN (SELF PICKUP)":"DELIVERY";
     }
     String historyStamp(JSONObject o){
         Date d=orderCreatedDate(o);
@@ -374,7 +386,9 @@ public class MainActivity extends Activity {
                 heading.addView(stamps,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,0.85f));add(card,heading);
             }else label(card,display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o),18,GREEN,true);
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
-            label(card,isSelfPickup(o)?"WALK-IN (SELF PICKUP)":"DELIVERY",13,GREEN,true);
+            label(card,fulfillmentLabel(o),13,GREEN,true);
+            String schedule=advanceSchedule(o);
+            if(!schedule.isEmpty())label(card,schedule,15,INK,true);
             label(card,paymentLabel(o)+" · "+display(o,"payment_status"),14,GRAY,false);
             btn(card,"View Order",()->liveDetails(o,searched),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
         }
@@ -562,7 +576,9 @@ public class MainActivity extends Activity {
         String gps=lat.isEmpty()||lon.isEmpty()?"":lat+", "+lon;
         boolean pickup=isSelfPickup(o);
         String destination=pickup?"":(gps.isEmpty()?addr:gps);
-        label(body,pickup?"WALK-IN (SELF PICKUP)":"DELIVERY",16,GREEN,true);
+        label(body,fulfillmentLabel(o),16,GREEN,true);
+        String schedule=advanceSchedule(o);
+        if(!schedule.isEmpty()){label(body,schedule,17,INK,true);gap(body,8);}
         label(body,"Customer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(pickup?"\nPickup at Tea Kap":"\nDelivery address: "+(addr.isEmpty()?(gps.isEmpty()?"Not provided":"GPS location"):addr))+"\nPayment: "+paymentLabel(o)+" · "+display(o,"payment_status"),15,INK,false);
         if(!pickup&&!gps.isEmpty())label(body,"GPS: "+gps,14,GRAY,false);
         if(!destination.isEmpty())btn(body,"Open Google Maps",()->{
@@ -644,7 +660,9 @@ public class MainActivity extends Activity {
         String number=first(o,"order_number","receipt_number");if(number.isEmpty())throw new Exception("Missing order number");
         Date created=orderCreatedDate(o);
         String receiptDate=created==null?display(o,"created_at"):historyDate(created,"MMM d, yyyy h:mm a");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\n"+(paid?"":cancelled?"CANCELLED ORDER\n":"ORDER SUMMARY\n")+"Order #: "+number+"\nDate: "+receiptDate+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
+        String schedule=advanceSchedule(o);
+        String scheduleText=schedule.isEmpty()?"":"\n"+fulfillmentLabel(o)+"\n"+schedule;
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\n"+(paid?"":cancelled?"CANCELLED ORDER\n":"ORDER SUMMARY\n")+"Order #: "+number+"\nDate: "+receiptDate+scheduleText+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
         long sum=0;
         for(int i=0;i<items.length();i++){
             JSONObject item=items.getJSONObject(i);int qty=Integer.parseInt(first(item,"quantity","qty"));if(qty<=0)throw new Exception("Invalid quantity");
