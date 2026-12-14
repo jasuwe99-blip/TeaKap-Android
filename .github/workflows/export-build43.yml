@@ -1,0 +1,22 @@
+name: Export Tea Kap Build 43 source backup
+on:
+  push:
+    branches: [backup-build43-source-export]
+    paths: ['.github/workflows/export-build43.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 44b3ef63557ab2bb9a035d0a35ffce8dee766b69
+          persist-credentials: false
+      - name: Archive exact source commit
+        run: git archive --format=zip --prefix=TeaKap-Android-Build43/ --output=TeaKap-Android-Build43-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TeaKap-Android-Build43-source
+          path: TeaKap-Android-Build43-source.zip
+          if-no-files-found: error
