@@ -629,14 +629,21 @@ public class MainActivity extends Activity {
         if(value.signum()<0)throw new Exception("Negative amount");
         return value.movePointRight(2).longValueExact();
     }
+    String receiptPaymentLabel(JSONObject o){
+        String method=first(o,"payment_method");
+        if("Cash".equalsIgnoreCase(method)||("COD".equalsIgnoreCase(method)&&isSelfPickup(o)))return "Cash";
+        return paymentLabel(o);
+    }
     String liveReceiptText(JSONObject o)throws Exception{
         boolean paid=isPaid(o)&&!liveStatus(o).equals("cancelled");
         long subtotal=exactCents(o,"subtotal"),fee=exactCents(o,"delivery_fee"),total=exactCents(o,"total","total_amount");
         if(Math.addExact(subtotal,fee)!=total)throw new Exception("Order totals do not match");
         JSONArray items=o.optJSONArray("items");if(items==null)items=o.optJSONArray("order_items");
         if(items==null||items.length()==0)throw new Exception("Missing order items");
-        String number=first(o,"receipt_number","order_number");if(number.isEmpty())throw new Exception("Missing receipt number");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\n"+(paid?"Receipt No.: ":"Order Summary - NOT PROOF OF PAYMENT\nOrder No.: ")+number+"\nDate: "+display(o,"created_at")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"\nOrder Type:\nWalk-in (Self Pickup)":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
+        String number=first(o,"order_number","receipt_number");if(number.isEmpty())throw new Exception("Missing order number");
+        Date created=orderCreatedDate(o);
+        String receiptDate=created==null?display(o,"created_at"):historyDate(created,"MMM d, yyyy h:mm a");
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\n"+(paid?"":"Order Summary - NOT PROOF OF PAYMENT\n")+"Order #: "+number+"\nDate: "+receiptDate+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number","customer_phone")+(isSelfPickup(o)?"":"\nDelivery Address:\n"+display(o,"delivery_address"))+"\n--------------------------------\nTOP TOTAL: "+money(total)+"\nTotal\n--------------------------------\n");
         long sum=0;
         for(int i=0;i<items.length();i++){
             JSONObject item=items.getJSONObject(i);int qty=Integer.parseInt(first(item,"quantity","qty"));if(qty<=0)throw new Exception("Invalid quantity");
@@ -647,7 +654,7 @@ public class MainActivity extends Activity {
             b.append(display(item,"product_name","name")).append("\n").append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal)throw new Exception("Items do not match order subtotal");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment: ").append(paymentLabel(o)).append(paid?"":liveStatus(o).equals("cancelled")?"\nCANCELLED - NOT PROOF OF PAYMENT":"\nPayment not confirmed - NOT PROOF OF PAYMENT").append("\n--------------------------------\nThank you po!\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)) .append("\nPayment: ").append(receiptPaymentLabel(o)).append(paid?"":liveStatus(o).equals("cancelled")?"\nCANCELLED - NOT PROOF OF PAYMENT":"\nPayment not confirmed - NOT PROOF OF PAYMENT").append("\n--------------------------------\nThank you po!\n").toString();
     }
     boolean validReceiptSource(JSONObject o,boolean historicalSearch){
         if(!historicalSearch)return validLiveOrder(o);
@@ -1039,9 +1046,8 @@ public class MainActivity extends Activity {
     }
     String copyReceiptText(JSONObject o)throws Exception{
         String id=first(o,"copy_id");if(id.length()<8)throw new Exception("Invalid local order");
-        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nORDER SUMMARY\nReference: "+display(o,"source_order")+"-"+id.substring(0,8)+"\nDate: "+historyDate(new Date(o.optLong("created_ms")),"MMM d, yyyy h:mm a")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number")+"\n");
-        if(isSelfPickup(o))b.append("Order Type: Walk-in (Self Pickup)\n");
-        else b.append("Delivery Address:\n").append(display(o,"delivery_address")).append("\n");
+        StringBuilder b=new StringBuilder("TEAKAP MILKTEA BAR CO.\n5309 Malipajo St. Ninabel Subdivision\nDau, Mabalacat, Pampanga\n--------------------------------\nOrder #: "+(first(o,"source_order").isEmpty()?id.substring(0,8):first(o,"source_order"))+"\nDate: "+historyDate(new Date(o.optLong("created_ms")),"MMM d, yyyy h:mm a")+"\nCustomer: "+display(o,"customer_name")+"\nContact: "+display(o,"mobile_number")+"\n");
+        if(!isSelfPickup(o))b.append("Delivery Address:\n").append(display(o,"delivery_address")).append("\n");
         long total=exactCents(o,"total"),subtotal=exactCents(o,"subtotal"),fee=exactCents(o,"delivery_fee");
         b.append("--------------------------------\nTOP TOTAL: ").append(money(total)).append("\nTotal\n--------------------------------\n");
         JSONArray items=o.getJSONArray("items");long sum=0;
@@ -1052,7 +1058,7 @@ public class MainActivity extends Activity {
             b.append(qty).append(" x ").append(money(unit)).append("   ").append(money(line)).append("\n");
         }
         if(sum!=subtotal||Math.addExact(subtotal,fee)!=total)throw new Exception("Invalid totals");
-        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment method: ").append(paymentLabel(o)).append("\n--------------------------------\nThank you po!\n").toString();
+        return b.append("--------------------------------\nSubtotal: ").append(money(subtotal)).append("\n").append(fee>0?"Delivery Fee: "+money(fee)+"\n":"").append("TOTAL: ").append(money(total)).append("\nPayment method: ").append(receiptPaymentLabel(o)).append("\n--------------------------------\nThank you po!\n").toString();
     }
     void showCopyDetails(JSONObject o){
         if(!copySessionValid(cloudToken)){toast("Reconnect this device first.");return;}
