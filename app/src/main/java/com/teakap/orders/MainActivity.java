@@ -384,12 +384,15 @@ public class MainActivity extends Activity {
                     stamps.addView(timeLine,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
                 heading.addView(stamps,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,0.85f));add(card,heading);
-            }else label(card,display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o),18,GREEN,true);
+                LinearLayout historyPaymentRow=row();
+                historyPaymentRow.addView(text(paymentLabel(o),14,GRAY,false),new LinearLayout.LayoutParams(0,-2,1));
+                historyPaymentRow.addView(paymentStatusActions(o),new LinearLayout.LayoutParams(-2,-2));add(card,historyPaymentRow);
+            }else add(card,paymentCardHeader(o,display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o)));
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
             label(card,fulfillmentLabel(o),13,GREEN,true);
             String schedule=advanceSchedule(o);
             if(!schedule.isEmpty())label(card,schedule,15,INK,true);
-            label(card,paymentLabel(o)+" · "+display(o,"payment_status"),14,GRAY,false);
+            if(!history)label(card,"Payment: "+paymentLabel(o),14,GRAY,false);
             btn(card,"View Order",()->liveDetails(o,searched),false);if(cloudFresh&&liveStatus(o).equals("pending"))btn(card,"Accept Order",()->confirmLiveStatus(o,"accepted","Accept Order"),true);add(content,card);gap(content,12);
         }
         if(!history&&tab==3&&showCompletedCopies(false))found=true;
@@ -409,6 +412,219 @@ public class MainActivity extends Activity {
         if(latest==null||!latest.toString().equals(o.toString())){toast("Order has changed. Reopen its details.");return false;}
         return true;
     }
+    // Staff-only payment evidence. A method change without a reference or image
+    // is not proof, and must not make the order-card arrow appear.
+    LinkedHashSet<String> paymentReferenceEntries(JSONObject o){
+        LinkedHashSet<String> refs=new LinkedHashSet<>();
+        String raw=first(o,"payment_reference").trim();
+        JSONObject review=o.optJSONObject("payment_review");
+        if(review==null){if(!raw.isEmpty())refs.add("Reference: "+raw);return refs;}
+        if(raw.startsWith("Recorded ref: ")){
+            String value=raw.substring("Recorded ref: ".length());
+            int cut=value.indexOf("\nCUSTOMER REQUEST");if(cut>=0)value=value.substring(0,cut);
+            cut=value.indexOf("\nEarlier payment evidence:");if(cut>=0)value=value.substring(0,cut);
+            if(!value.trim().isEmpty())refs.add("Recorded "+first(o,"payment_method")+" reference: "+value.trim());
+        }
+        JSONObject request=review.optJSONObject("request");
+        if(request!=null&&!first(request,"reference").trim().isEmpty())
+            refs.add(first(request,"method")+" reference: "+first(request,"reference").trim());
+        JSONArray previous=review.optJSONArray("previous");
+        if(previous!=null)for(int i=0;i<previous.length();i++){
+            JSONObject entry=previous.optJSONObject(i);
+            if(entry!=null&&!first(entry,"reference").trim().isEmpty())
+                refs.add(first(entry,"method")+" reference: "+first(entry,"reference").trim());
+        }
+        return refs;
+    }
+    boolean hasPaymentScreenshot(JSONObject o){
+        if(!first(o,"payment_screenshot").trim().isEmpty())return true;
+        JSONObject review=o.optJSONObject("payment_review");if(review==null)return false;
+        if(review.optBoolean("current_has_proof"))return true;
+        JSONObject request=review.optJSONObject("request");if(request!=null&&request.optBoolean("has_proof"))return true;
+        JSONArray previous=review.optJSONArray("previous");
+        if(previous!=null)for(int i=0;i<previous.length();i++){
+            JSONObject entry=previous.optJSONObject(i);if(entry!=null&&entry.optBoolean("has_proof"))return true;
+        }
+        return false;
+    }
+    boolean hasPaymentEvidence(JSONObject o){return hasPaymentScreenshot(o)||!paymentReferenceEntries(o).isEmpty();}
+    LinearLayout paymentStatusActions(JSONObject o){
+        LinearLayout container=row();container.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        String status=isPaid(o)?"Paid":isUnpaid(o)?"Unpaid":display(o,"payment_status");
+        TextView badge=text(status,13,isPaid(o)?GREEN:0xff8a5a12,true);
+        badge.setPadding(dp(7),dp(5),dp(7),dp(5));badge.setBackground(bg(isPaid(o)?0xffe2f4e8:0xfffff1d9,8));
+        container.addView(badge,new LinearLayout.LayoutParams(-2,-2));
+        if(hasPaymentEvidence(o)){
+            // Compact 48 dp accessible download/evidence arrow. No empty placeholder.
+            View arrow=new View(this){
+                final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas canvas){
+                    super.onDraw(canvas);float cx=getWidth()/2f,cy=getHeight()/2f;
+                    p.setColor(GREEN);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+                    canvas.drawLine(cx,cy-dp(10),cx,cy+dp(3),p);
+                    canvas.drawLine(cx-dp(5),cy-dp(2),cx,cy+dp(3),p);
+                    canvas.drawLine(cx+dp(5),cy-dp(2),cx,cy+dp(3),p);
+                    Path tray=new Path();tray.moveTo(cx-dp(10),cy+dp(4));tray.lineTo(cx-dp(10),cy+dp(10));tray.lineTo(cx+dp(10),cy+dp(10));tray.lineTo(cx+dp(10),cy+dp(4));canvas.drawPath(tray,p);
+                }
+            };
+            arrow.setBackground(bg(0xffe2f4e8,10));arrow.setContentDescription("View payment proof");arrow.setFocusable(true);arrow.setClickable(true);
+            arrow.setOnClickListener(v->openPaymentEvidence(o));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.leftMargin=dp(6);container.addView(arrow,lp);
+        }
+        return container;
+    }
+    LinearLayout paymentCardHeader(JSONObject o,String title){
+        LinearLayout heading=row();heading.setBaselineAligned(false);heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView number=text(title,18,GREEN,true);
+        heading.addView(number,new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(paymentStatusActions(o),new LinearLayout.LayoutParams(-2,-2));return heading;
+    }
+    interface PaymentImageLoader{void load(int index);}
+    static final int SAVE_PAYMENT_PROOF=44;
+    static final int MAX_PAYMENT_PROOF_BYTES=5*1024*1024;
+    static class PaymentProofImage {
+        final byte[] bytes;final String mime,extension;final Bitmap bitmap;
+        PaymentProofImage(byte[] bytes,String mime,String extension,Bitmap bitmap){this.bytes=bytes;this.mime=mime;this.extension=extension;this.bitmap=bitmap;}
+    }
+    PaymentProofImage pendingPaymentProof;
+    String pendingPaymentProofToken="";
+    boolean savingPaymentProof=false;
+    URL validatedPaymentProofUrl(String link)throws Exception{
+        URL u=new URL(link),expected=new URL(CLOUD_URL);
+        if(!"https".equalsIgnoreCase(u.getProtocol())||!expected.getHost().equalsIgnoreCase(u.getHost())||(u.getPort()!=-1&&u.getPort()!=443)||u.getUserInfo()!=null||!u.getPath().startsWith("/storage/v1/object/sign/teakap-payment-proofs/"))
+            throw new IOException("Unrecognized private screenshot link");
+        return u;
+    }
+    JSONArray paymentProofLinks(JSONObject response)throws Exception{
+        JSONArray rows=response.optJSONArray("proofs"),valid=new JSONArray();
+        if(rows!=null)for(int i=0;i<rows.length()&&valid.length()<10;i++){
+            JSONObject entry=rows.optJSONObject(i);if(entry==null)continue;
+            try{validatedPaymentProofUrl(first(entry,"url"));valid.put(entry);}catch(Exception ignored){}
+        }
+        if(valid.length()==0&&!first(response,"url").isEmpty()){
+            validatedPaymentProofUrl(first(response,"url"));
+            valid.put(new JSONObject().put("url",first(response,"url")).put("label",first(response,"proof_note").isEmpty()?"Payment screenshot":first(response,"proof_note")));
+        }
+        return valid;
+    }
+    PaymentProofImage fetchPaymentProof(String signedUrl)throws Exception{
+        URL url=validatedPaymentProofUrl(signedUrl);
+        HttpsURLConnection connection=(HttpsURLConnection)url.openConnection();
+        byte[] bytes;
+        try{
+            connection.setInstanceFollowRedirects(false);connection.setConnectTimeout(12000);connection.setReadTimeout(12000);
+            if(connection.getResponseCode()!=200)throw new IOException("Screenshot unavailable");
+            int length=connection.getContentLength();if(length>MAX_PAYMENT_PROOF_BYTES)throw new IOException("Screenshot too large");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            try(InputStream in=connection.getInputStream()){
+                byte[] buffer=new byte[8192];int n;
+                while((n=in.read(buffer))!=-1){if(out.size()+n>MAX_PAYMENT_PROOF_BYTES)throw new IOException("Screenshot too large");out.write(buffer,0,n);}
+            }
+            bytes=out.toByteArray();
+        }finally{connection.disconnect();}
+        if(bytes.length<12)throw new IOException("Invalid screenshot");
+        String mime,ext;
+        if((bytes[0]&255)==255&&(bytes[1]&255)==216&&(bytes[2]&255)==255){mime="image/jpeg";ext="jpg";}
+        else if((bytes[0]&255)==137&&bytes[1]==80&&bytes[2]==78&&bytes[3]==71&&bytes[4]==13&&bytes[5]==10&&bytes[6]==26&&bytes[7]==10){mime="image/png";ext="png";}
+        else if(bytes[0]=='R'&&bytes[1]=='I'&&bytes[2]=='F'&&bytes[3]=='F'&&bytes[8]=='W'&&bytes[9]=='E'&&bytes[10]=='B'&&bytes[11]=='P'){mime="image/webp";ext="webp";}
+        else throw new IOException("Unsupported screenshot format");
+        BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
+        if(bounds.outWidth<=0||bounds.outHeight<=0)throw new IOException("Invalid image");
+        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=1;
+        while(Math.max(bounds.outWidth,bounds.outHeight)/opts.inSampleSize>1600)opts.inSampleSize*=2;
+        Bitmap image=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+        if(image==null)throw new IOException("Cannot display screenshot");
+        return new PaymentProofImage(bytes,mime,ext,image);
+    }
+    void openPaymentEvidence(JSONObject order){
+        if(!hasPaymentEvidence(order))return;
+        final String token=cloudToken,key=cloudKey,id=first(order,"id","order_id");
+        if(!copySessionValid(token)){toast("Reconnect this authorized device first.");return;}
+        try{UUID.fromString(id);}catch(Exception e){toast("Invalid order.");return;}
+        LinearLayout body=vertical();body.setPadding(dp(20),dp(8),dp(20),dp(16));
+        LinkedHashSet<String> refs=paymentReferenceEntries(order);
+        if(!refs.isEmpty()){
+            label(body,"Payment reference",16,INK,true);
+            for(String reference:refs){TextView referenceText=text(reference,16,INK,false);referenceText.setTextIsSelectable(true);add(body,referenceText);}
+            gap(body,12);
+        }
+        boolean hasScreenshot=hasPaymentScreenshot(order);
+        TextView proofStatus=text(hasScreenshot?"Loading payment screenshot…":"",14,GRAY,false);
+        Spinner selector=new Spinner(this);selector.setVisibility(View.GONE);
+        ImageView screenshot=new ImageView(this);screenshot.setAdjustViewBounds(true);screenshot.setMaxHeight(dp(420));screenshot.setScaleType(ImageView.ScaleType.FIT_CENTER);screenshot.setVisibility(View.GONE);
+        final PaymentProofImage[] selectedImage={null};final int[] generation={0};
+        Button download=button("↓ Save screenshot",()->{if(selectedImage[0]!=null&&copySessionValid(token))savePaymentEvidence(order,selectedImage[0],token);},false);
+        download.setVisibility(View.GONE);
+        if(hasScreenshot){
+            label(body,"Payment screenshot",16,INK,true);add(body,selector);add(body,proofStatus);add(body,screenshot);add(body,download);gap(body,10);
+        }
+        label(body,"Verify the actual transfer before confirming payment.",13,GRAY,false);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Payment proof — #"+display(order,"order_number","id")).setView(scroll).setNegativeButton("Close",null).create();
+        dialog.setOnDismissListener(v->{generation[0]++;selectedImage[0]=null;screenshot.setImageDrawable(null);});dialog.show();
+        if(!hasScreenshot)return;
+        // Retrieve evidence only from the authenticated Edge Function; URLs remain private and short-lived.
+        new Thread(()->{
+            try{
+                JSONArray links=paymentProofLinks(cloudCall(key,new JSONObject().put("action","get_payment_proof").put("token",token).put("order_id",id)));
+                runOnUiThread(()->{
+                    if(isDestroyed()||!dialog.isShowing()||!copySessionValid(token))return;
+                    if(links.length()==0){proofStatus.setText("Screenshot unavailable. Try again.");return;}
+                    ArrayList<String> labels=new ArrayList<>();
+                    for(int i=0;i<links.length();i++){JSONObject proof=links.optJSONObject(i);String name=first(proof,"label");labels.add(name.isEmpty()?"Screenshot "+(i+1):name);}
+                    ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,labels);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);selector.setAdapter(adapter);
+                    selector.setVisibility(links.length()>1?View.VISIBLE:View.GONE);
+                    final int[] selectedIndex={-1};
+                    PaymentImageLoader load=index->{
+                        if(selectedIndex[0]==index)return;selectedIndex[0]=index;
+                        final int attempt=++generation[0];selectedImage[0]=null;screenshot.setImageDrawable(null);screenshot.setVisibility(View.GONE);download.setVisibility(View.GONE);
+                        proofStatus.setText(labels.get(index)+" — Loading…");
+                        new Thread(()->{
+                            try{
+                                // Request fresh signed URLs for each chosen image, so long-open popups do not reuse expired links.
+                                JSONArray fresh=paymentProofLinks(cloudCall(key,new JSONObject().put("action","get_payment_proof").put("token",token).put("order_id",id)));
+                                JSONObject row=fresh.optJSONObject(index);if(row==null)throw new IOException("Screenshot list changed");
+                                PaymentProofImage proof=fetchPaymentProof(first(row,"url"));
+                                runOnUiThread(()->{
+                                    if(isDestroyed()||!dialog.isShowing()||attempt!=generation[0]||!copySessionValid(token))return;
+                                    selectedImage[0]=proof;screenshot.setImageBitmap(proof.bitmap);screenshot.setVisibility(View.VISIBLE);download.setVisibility(View.VISIBLE);
+                                    String name=first(row,"label");proofStatus.setText(name.isEmpty()?"Customer payment screenshot":name);
+                                });
+                            }catch(Exception e){runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing()&&attempt==generation[0])proofStatus.setText("Could not load screenshot. Close and reopen to retry.");});}
+                        },"TeaKap-payment-image").start();
+                    };
+                    if(links.length()>1)selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                        public void onItemSelected(AdapterView<?> parent,View view,int position,long row){load.load(position);}
+                        public void onNothingSelected(AdapterView<?> parent){}
+                    });
+                    load.load(0);
+                });
+            }catch(Exception e){runOnUiThread(()->{if(!isDestroyed()&&dialog.isShowing())proofStatus.setText("Unable to retrieve screenshot. Check connection and retry.");});}
+        },"TeaKap-payment-proof").start();
+    }
+    void savePaymentEvidence(JSONObject order,PaymentProofImage image,String token){
+        if(savingPaymentProof||pendingPaymentProof!=null){toast("A screenshot download is already in progress.");return;}
+        if(!copySessionValid(token)){toast("Reconnect to download payment proof.");return;}
+        String number=first(order,"order_number","id").replaceAll("[^A-Za-z0-9._-]","_");if(number.length()>60)number=number.substring(0,60);
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType(image.mime);
+        intent.putExtra(Intent.EXTRA_TITLE,"TeaKap-Payment-Proof-"+number+"."+image.extension);
+        pendingPaymentProof=image;pendingPaymentProofToken=token;
+        try{startActivityForResult(intent,SAVE_PAYMENT_PROOF);}catch(ActivityNotFoundException e){pendingPaymentProof=null;pendingPaymentProofToken="";toast("No file-saving application available.");}
+    }
+    void finishPaymentProof(int result,Intent data){
+        PaymentProofImage proof=pendingPaymentProof;String token=pendingPaymentProofToken;pendingPaymentProof=null;pendingPaymentProofToken="";
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        if(proof==null||!copySessionValid(token)){toast("Reopen the payment proof to download again.");return;}
+        android.net.Uri uri=data.getData();savingPaymentProof=true;
+        new Thread(()->{
+            try{
+                if(!copySessionValid(token))throw new IOException("Device session changed");
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"w")){if(out==null)throw new IOException("File unavailable");out.write(proof.bytes);out.flush();}
+                runOnUiThread(()->{savingPaymentProof=false;toast("Payment screenshot downloaded.");});
+            }catch(Exception e){runOnUiThread(()->{savingPaymentProof=false;toast("Payment screenshot download failed.");});}
+        },"TeaKap-payment-save").start();
+    }
+
     boolean isPaid(JSONObject o){return "paid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean isUnpaid(JSONObject o){return "unpaid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean canConfirmPayment(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
@@ -604,7 +820,9 @@ public class MainActivity extends Activity {
         else label(body,"Order items not included in API response.",14,GRAY,false);
         gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
-        AlertDialog dlg=new AlertDialog.Builder(this).setTitle(display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o)).setView(sv).setNegativeButton("Close",null).create();
+        LinearLayout title=paymentCardHeader(o,display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o));
+        title.setPadding(dp(20),dp(14),dp(16),dp(4));
+        AlertDialog dlg=new AlertDialog.Builder(this).setCustomTitle(title).setView(sv).setNegativeButton("Close",null).create();
         if(!historicalSearch&&liveTab(o)>=1&&liveTab(o)<=3){
             btn(body,"Add / Edit Delivery Fee (optional)",()->{
                 if(!"owner".equals(cloudRole)){
@@ -1215,6 +1433,7 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request==SAVE_RECEIPT_JPG){finishReceiptPhoto(result,data);return;}
+        if(request==SAVE_PAYMENT_PROOF){finishPaymentProof(result,data);return;}
         if(request==PICK_ALARM_MP3&&result==RESULT_OK&&data!=null&&data.getData()!=null)importAlarmMp3(data.getData());
     }
     void importAlarmMp3(android.net.Uri uri){
