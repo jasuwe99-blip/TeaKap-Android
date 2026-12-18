@@ -89,6 +89,7 @@ final class ChatSupport {
         };
     }
     View orderButton(JSONObject order){
+        final String orderId=activity.first(order,"id","order_id");
         final String number=activity.first(order,"order_number");
         final String mobile=activity.first(order,"mobile_number","customer_phone");
         final String name=activity.first(order,"customer_name");
@@ -97,7 +98,7 @@ final class ChatSupport {
         frame.addView(headsetIcon(),new FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER));
         frame.setContentDescription("Chat with customer for order "+number);
         frame.setFocusable(true);frame.setClickable(true);
-        frame.setOnClickListener(v->openOrder(number,mobile,name));
+        frame.setOnClickListener(v->openOrder(orderId,number,mobile,name));
         return frame;
     }
     View header(){
@@ -136,17 +137,46 @@ final class ChatSupport {
         return !number.isEmpty()&&!mobile.isEmpty()&&!name.isEmpty()
             &&number.equals(chatNumber)&&mobile.trim().equals(chatMobile.trim())&&name.trim().equals(chatName.trim());
     }
-    private void openOrder(String number,String mobile,String name){
-        if(number.isEmpty()||mobile.isEmpty()||name.isEmpty()){toast("Verified order details unavailable for chat.");return;}
-        if(openDialog())lookupOrder(number,mobile,name);
+    static boolean validUuid(String id){
+        return id!=null&&id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     }
-    private void lookupOrder(String number,String mobile,String name){
+    // New server action: staff_order_open accepts only a real order UUID and must
+    // return {order_id, thread_id, context} after authenticating a staff/owner session.
+    // A matching order identity is required before opening the conversation.
+    static boolean validOrderChat(String requested,String returned,String chatId){
+        return validUuid(requested)&&validUuid(returned)&&requested.equalsIgnoreCase(returned)&&validUuid(chatId);
+    }
+    static boolean legacyOrderChatError(int code,String reason){
+        return code==400&&("Select a conversation".equals(reason)||"Unknown action".equals(reason));
+    }
+    private void openOrder(String orderId,String number,String mobile,String name){
+        if(!validUuid(orderId)||number.isEmpty()){toast("Verified order details unavailable for chat.");return;}
+        if(openDialog())lookupOrder(orderId,number,mobile,name);
+    }
+    private void lookupOrder(String orderId,String number,String mobile,String name){
         prepare("order_lookup");thread="";clearDraft();dialog.setTitle("Chat Teakap · Order #"+number);
-        add(body,text("Looking for this customer's conversation",17,INK,true));
-        status=text("Checking active chats…",14,GRAY,false);add(body,status);makeList();
-        add(body,button("Refresh",()->{if(!loading)lookupOrder(number,mobile,name);}));
+        add(body,text("Chat with "+(name.isEmpty()?"customer":name),17,INK,true));
+        status=text("Opening order conversation…",14,GRAY,false);add(body,status);makeList();
+        add(body,button("Refresh",()->{if(!loading)lookupOrder(orderId,number,mobile,name);}));
         final int stamp=revision;final String t=session;loading=true;
         new Thread(()->{try{
+            try{
+                JSONObject opened=request(t,"staff_order_open",new JSONObject().put("order_id",orderId)).getJSONObject("data");
+                String returned=opened.optString("order_id",""),chatId=opened.optString("thread_id","");
+                JSONObject ctx=opened.optJSONObject("context");
+                if(!validOrderChat(orderId,returned,chatId)||ctx==null||!number.equals(activity.first(ctx,"order_number")))throw new IOException("Unverified conversation");
+                handler.post(()->{if(same(stamp,t)){loading=false;showThread(chatId,ctx);}});
+                return;
+            }catch(ApiException e){
+                // While the customer/SQL release is pending, retain existing chats.
+                // Never fall back after an authorization, server, or order error.
+                if(!legacyOrderChatError(e.status,e.getMessage())){
+                    handler.post(()->{if(same(stamp,t)){loading=false;
+                        status(e.status==401||e.status==403?"Device authorization required.":e.status==404?"No website chat access for this order.":"Unable to open order conversation. Tap Refresh.");
+                    }});
+                    return;
+                }
+            }
             JSONArray rows=request(t,"staff_inbox",null).getJSONArray("data");
             ArrayList<JSONObject> matches=new ArrayList<>();
             for(int i=0;i<rows.length();i++){
@@ -160,8 +190,8 @@ final class ChatSupport {
                 if(matches.size()==1){JSONObject item=matches.get(0);showThread(item.optString("id"),item.optJSONObject("context"));return;}
                 list.removeAllViews();
                 if(matches.isEmpty()){
-                    status("No matching active chat.");
-                    add(list,text("The customer must start Chat Teakap on the website with their order details included. Chats expire 24 hours after the last message. Tap Refresh once they message you.",14,GRAY,false));
+                    status("Staff-first chat is awaiting the website and chat server update.");
+                    add(list,text("Existing conversations still work. Once the remaining update is published, you can start a conversation directly from this order without waiting for the customer.",14,GRAY,false));
                     return;
                 }
                 status("Select this order's conversation:");
@@ -253,7 +283,7 @@ final class ChatSupport {
         if(dialog==null)return;prepare("thread");thread=id;clearDraft();dialog.setTitle("Chat Teakap");
         add(body,button("‹  Back to messages",this::showInbox));details=text(contextText(c),13,INK,false);details.setPadding(dp(7),dp(5),dp(7),dp(5));details.setBackground(bg(0xffedf6f0,8));add(body,details);
         status=text("Loading conversation…",12,GRAY,false);add(body,status);makeList();
-        LinearLayout compose=row();message=new EditText(activity);message.setHint("Type your reply");message.setTextSize(15);message.setMaxLines(3);message.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});message.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);bindKeyboard(message);
+        LinearLayout compose=row();message=new EditText(activity);message.setHint("Type a message");message.setTextSize(15);message.setMaxLines(3);message.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});message.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);bindKeyboard(message);
         message.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){pendingId="";pendingPayload=null;}public void afterTextChanged(Editable s){}});
         compose.addView(message,new LinearLayout.LayoutParams(0,-2,1));send=button("Send",this::sendMessage);compose.addView(send,new LinearLayout.LayoutParams(-2,-2));add(body,compose);
         LinearLayout photos=row();photos.addView(button("Attach photo",this::choosePhoto),new LinearLayout.LayoutParams(-2,-2));attachment=text("",12,GRAY,false);photos.addView(attachment,new LinearLayout.LayoutParams(0,-2,1));photos.addView(button("Remove",()->{if(!sending){photo=null;attachment.setText("");pendingPayload=null;pendingId="";}}),new LinearLayout.LayoutParams(-2,-2));add(body,photos);
@@ -261,7 +291,9 @@ final class ChatSupport {
     }
     private void drawThread(JSONObject data){
         if(data==null){status("Conversation unavailable.");return;}
-        details.setText(contextText(data.optJSONObject("context")));JSONArray rows=data.optJSONArray("messages");if(rows==null)return;StringBuilder key=new StringBuilder();for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r!=null)key.append(r.optString("id")).append(',');}
+        details.setText(contextText(data.optJSONObject("context")));JSONArray rows=data.optJSONArray("messages");if(rows==null)return;
+        if(rows.length()==0)status("No messages yet. You can send the first message.");
+        StringBuilder key=new StringBuilder();for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r!=null)key.append(r.optString("id")).append(',');}
         if(key.toString().equals(version))return;version=key.toString();list.removeAllViews();
         for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;boolean mine="staff".equals(r.optString("sender"));LinearLayout bubble=col();bubble.setPadding(dp(10),dp(8),dp(10),dp(6));bubble.setBackground(bg(mine?BLUE:0xffeef3f5,12));int fg=mine?WHITE:INK;
             if(!r.optString("body").isEmpty())add(bubble,text(r.optString("body"),15,fg,false));
