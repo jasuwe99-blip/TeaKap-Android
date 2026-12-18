@@ -373,8 +373,7 @@ public class MainActivity extends Activity {
                 // Top-align the columns without baseline adjustment. Give date and time
                 // independent wrap-content rows so neither can be clipped by the status text.
                 LinearLayout heading=row();heading.setGravity(Gravity.TOP);heading.setBaselineAligned(false);
-                TextView number=text(display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o),18,GREEN,true);
-                heading.addView(number,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+                heading.addView(orderChatHeading(o),new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
                 LinearLayout stamps=vertical();stamps.setGravity(Gravity.END|Gravity.TOP);stamps.setPadding(dp(8),0,0,dp(4));
                 Date placed=orderCreatedDate(o);
                 TextView dateLine=text(placed==null?"Date unavailable":historyDate(placed,"MMM d, yyyy"),12,GRAY,false);
@@ -389,7 +388,7 @@ public class MainActivity extends Activity {
                 LinearLayout historyPaymentRow=row();
                 historyPaymentRow.addView(text(paymentLabel(o),14,GRAY,false),new LinearLayout.LayoutParams(0,-2,1));
                 historyPaymentRow.addView(paymentStatusActions(o),new LinearLayout.LayoutParams(-2,-2));add(card,historyPaymentRow);
-            }else add(card,paymentCardHeader(o,display(o,"order_number","id","order_id")+"  •  "+orderStatusLabel(o)));
+            }else add(card,paymentCardHeader(o));
             gap(card,8);label(card,display(o,"customer_name")+" · "+peso(o,"total","total_amount"),16,INK,true);
             label(card,fulfillmentLabel(o),13,GREEN,true);
             String schedule=advanceSchedule(o);
@@ -475,10 +474,20 @@ public class MainActivity extends Activity {
         }
         return container;
     }
-    LinearLayout paymentCardHeader(JSONObject o,String title){
+    LinearLayout orderChatHeading(JSONObject o){
+        LinearLayout title=vertical();
+        label(title,display(o,"order_number","id","order_id"),18,GREEN,true);
+        LinearLayout statusRow=row();statusRow.setBaselineAligned(false);statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        View headset=chatSupport.orderButton(o);
+        LinearLayout.LayoutParams iconParams=new LinearLayout.LayoutParams(dp(48),dp(48));
+        iconParams.rightMargin=dp(8);
+        statusRow.addView(headset,iconParams);
+        statusRow.addView(text(orderStatusLabel(o),18,GREEN,true),new LinearLayout.LayoutParams(0,-2,1));
+        add(title,statusRow);return title;
+    }
+    LinearLayout paymentCardHeader(JSONObject o){
         LinearLayout heading=row();heading.setBaselineAligned(false);heading.setGravity(Gravity.CENTER_VERTICAL);
-        TextView number=text(title,18,GREEN,true);
-        heading.addView(number,new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(orderChatHeading(o),new LinearLayout.LayoutParams(0,-2,1));
         heading.addView(paymentStatusActions(o),new LinearLayout.LayoutParams(-2,-2));return heading;
     }
     interface PaymentImageLoader{void load(int index);}
@@ -822,7 +831,7 @@ public class MainActivity extends Activity {
         else label(body,"Order items not included in API response.",14,GRAY,false);
         gap(body,12);label(body,"Subtotal: "+peso(o,"subtotal")+"\nDelivery fee: "+peso(o,"delivery_fee")+"\nTotal: "+peso(o,"total","total_amount"),17,INK,true);
         ScrollView sv=new ScrollView(this);sv.addView(body);
-        LinearLayout title=paymentCardHeader(o,display(o,"order_number","id","order_id")+" · "+orderStatusLabel(o));
+        LinearLayout title=paymentCardHeader(o);
         title.setPadding(dp(20),dp(14),dp(16),dp(4));
         AlertDialog dlg=new AlertDialog.Builder(this).setCustomTitle(title).setView(sv).setNegativeButton("Close",null).create();
         if(!historicalSearch&&liveTab(o)>=1&&liveTab(o)<=3){

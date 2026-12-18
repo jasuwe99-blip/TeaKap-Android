@@ -78,10 +78,8 @@ final class ChatSupport {
     private boolean same(int stamp,String token){return stamp==revision&&valid(token)&&dialog!=null&&dialog.isShowing();}
     private boolean owner(){return "owner".equals(DeviceSession.load(activity).optString("role"));}
 
-    View header(){
-        FrameLayout frame=new FrameLayout(activity);
-        LinearLayout stack=col();stack.setGravity(Gravity.CENTER);stack.setPadding(dp(7),dp(2),dp(7),dp(2));
-        View headset=new View(activity){
+    private View headsetIcon(){
+        return new View(activity){
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas c){super.onDraw(c);c.save();c.scale(getWidth()/24f,getHeight()/24f);
                 p.setColor(GREEN);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
@@ -89,6 +87,23 @@ final class ChatSupport {
                 c.drawRoundRect(3,10,8,17,2,2,p);c.drawRoundRect(16,10,21,17,2,2,p);c.drawArc(12,13,21,22,0,90,false,p);c.drawLine(12,22,14,22,p);c.restore();
             }
         };
+    }
+    View orderButton(JSONObject order){
+        final String number=activity.first(order,"order_number");
+        final String mobile=activity.first(order,"mobile_number","customer_phone");
+        final String name=activity.first(order,"customer_name");
+        FrameLayout frame=new FrameLayout(activity);
+        frame.setBackground(bg(0xffe2f4e8,10));
+        frame.addView(headsetIcon(),new FrameLayout.LayoutParams(dp(32),dp(32),Gravity.CENTER));
+        frame.setContentDescription("Chat with customer for order "+number);
+        frame.setFocusable(true);frame.setClickable(true);
+        frame.setOnClickListener(v->openOrder(number,mobile,name));
+        return frame;
+    }
+    View header(){
+        FrameLayout frame=new FrameLayout(activity);
+        LinearLayout stack=col();stack.setGravity(Gravity.CENTER);stack.setPadding(dp(7),dp(2),dp(7),dp(2));
+        View headset=headsetIcon();
         stack.addView(headset,new LinearLayout.LayoutParams(dp(24),dp(24)));
         TextView label=text("Chat Teakap",10,GREEN,true);label.setGravity(Gravity.CENTER);add(stack,label);
         frame.addView(stack,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
@@ -102,9 +117,10 @@ final class ChatSupport {
     void stop(){active=false;handler.removeCallbacks(tick);}
     void destroy(){stop();revision++;handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();clearDraft();session="";}
     void openFromIntent(){Intent i=activity.getIntent();if(i!=null&&i.getBooleanExtra(OPEN_EXTRA,false)){i.removeExtra(OPEN_EXTRA);handler.post(this::open);}}
-    void open(){
-        String token=currentToken();if(token.isEmpty()){toast("Authorize this Tea Kap device first.");return;}
-        if(dialog!=null&&dialog.isShowing()){if(!token.equals(session)){dialog.dismiss();toast("Device authorization changed. Reopen chat.");}return;}
+    void open(){if(openDialog())showInbox();}
+    private boolean openDialog(){
+        String token=currentToken();if(token.isEmpty()){toast("Authorize this Tea Kap device first.");return false;}
+        if(dialog!=null&&dialog.isShowing()){if(!token.equals(session)){dialog.dismiss();toast("Device authorization changed. Reopen chat.");}return false;}
         session=token;thread="";mode="inbox";version="";revision++;clearDraft();
         body=col();body.setPadding(dp(15),dp(10),dp(15),dp(8));body.setFocusableInTouchMode(true);
         dialog=new AlertDialog.Builder(activity).setTitle("Chat Teakap").setView(body).setNegativeButton("Close",null).create();
@@ -112,7 +128,54 @@ final class ChatSupport {
         dialog.show();
         configureInputWindow();
         Window w=dialog.getWindow();if(w!=null){w.setLayout((int)(activity.getResources().getDisplayMetrics().widthPixels*.96),WindowManager.LayoutParams.MATCH_PARENT);}
-        showInbox();
+        return true;
+    }
+    // The current backend only returns order details after verifying the customer's
+    // private history token. Never match a guest by their text, name or phone alone.
+    static boolean matchesOrder(String number,String mobile,String name,String chatNumber,String chatMobile,String chatName){
+        return !number.isEmpty()&&!mobile.isEmpty()&&!name.isEmpty()
+            &&number.equals(chatNumber)&&mobile.trim().equals(chatMobile.trim())&&name.trim().equals(chatName.trim());
+    }
+    private void openOrder(String number,String mobile,String name){
+        if(number.isEmpty()||mobile.isEmpty()||name.isEmpty()){toast("Verified order details unavailable for chat.");return;}
+        if(openDialog())lookupOrder(number,mobile,name);
+    }
+    private void lookupOrder(String number,String mobile,String name){
+        prepare("order_lookup");thread="";clearDraft();dialog.setTitle("Chat Teakap · Order #"+number);
+        add(body,text("Looking for this customer's conversation",17,INK,true));
+        status=text("Checking active chats…",14,GRAY,false);add(body,status);makeList();
+        add(body,button("Refresh",()->{if(!loading)lookupOrder(number,mobile,name);}));
+        final int stamp=revision;final String t=session;loading=true;
+        new Thread(()->{try{
+            JSONArray rows=request(t,"staff_inbox",null).getJSONArray("data");
+            ArrayList<JSONObject> matches=new ArrayList<>();
+            for(int i=0;i<rows.length();i++){
+                JSONObject item=rows.optJSONObject(i);if(item==null)continue;
+                JSONObject ctx=item.optJSONObject("context");String id=item.optString("id","");
+                if(ctx==null||!id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))continue;
+                if(matchesOrder(number,mobile,name,activity.first(ctx,"order_number"),activity.first(ctx,"mobile_number"),activity.first(ctx,"customer_name")))matches.add(item);
+            }
+            handler.post(()->{
+                if(!same(stamp,t))return;loading=false;
+                if(matches.size()==1){JSONObject item=matches.get(0);showThread(item.optString("id"),item.optJSONObject("context"));return;}
+                list.removeAllViews();
+                if(matches.isEmpty()){
+                    status("No matching active chat.");
+                    add(list,text("The customer must start Chat Teakap on the website with their order details included. Chats expire 24 hours after the last message. Tap Refresh once they message you.",14,GRAY,false));
+                    return;
+                }
+                status("Select this order's conversation:");
+                for(JSONObject item:matches){
+                    String id=item.optString("id");JSONObject ctx=item.optJSONObject("context");
+                    LinearLayout card=col();card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackground(bg(0xfff1f6f3,10));
+                    add(card,text(item.optString("preview","Conversation"),15,INK,true));
+                    add(card,text("Last message: "+formatTime(item.optString("last_message_at")),12,GRAY,false));
+                    if(item.optInt("unread")>0)add(card,text(item.optInt("unread")+" unread",12,GREEN,true));
+                    card.setOnClickListener(v->showThread(id,ctx));card.setFocusable(true);
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);list.addView(card,lp);
+                }
+            });
+        }catch(Exception e){handler.post(()->{if(same(stamp,t)){loading=false;status("Unable to check chats. Tap Refresh.");}});}},"TeaKap-order-chat").start();
     }
     // AlertDialog initially receives an empty body, so Android may set
     // ALT_FOCUSABLE_IM before our dynamic EditTexts are attached.
@@ -212,7 +275,7 @@ final class ChatSupport {
         try{String value=stamp.replaceFirst("(\\.\\d+)", "").replace("Z","+00:00");java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.US);Date d=f.parse(value);return new java.text.SimpleDateFormat("MMM d, h:mm a",Locale.getDefault()).format(d);}catch(Exception e){return "";}
     }
     private void refresh(){
-        if(loading||sending||dialog==null||!dialog.isShowing()||"settings".equals(mode)||!valid(session))return;
+        if(loading||sending||dialog==null||!dialog.isShowing()||"settings".equals(mode)||"order_lookup".equals(mode)||!valid(session))return;
         final int stamp=revision;final String t=session,id=thread,m=mode;loading=true;
         new Thread(()->{try{
             JSONObject args=new JSONObject();if("thread".equals(m))args.put("thread_id",id).put("mark_read",true);
