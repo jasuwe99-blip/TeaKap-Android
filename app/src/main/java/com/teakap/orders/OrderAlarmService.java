@@ -16,6 +16,7 @@ public final class OrderAlarmService extends Service {
     static final String AUTH_CHANNEL="teakap_device_alerts_v1";
     private final Handler handler=new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
+    private ChatSupport.Monitor chatMonitor;
     private MediaPlayer player;
     private ToneGenerator tone;
     private PowerManager.WakeLock wake;
@@ -37,6 +38,7 @@ public final class OrderAlarmService extends Service {
     @Override public void onCreate(){
         super.onCreate();
         prefs=getSharedPreferences("teakap_demo",MODE_PRIVATE);
+        chatMonitor=new ChatSupport.Monitor(this);
         if(Build.VERSION.SDK_INT>=26){
             NotificationChannel channel=new NotificationChannel(CHANNEL,"Tea Kap order monitoring",NotificationManager.IMPORTANCE_LOW);
             channel.setSound(null,null);channel.enableVibration(false);
@@ -88,6 +90,7 @@ public final class OrderAlarmService extends Service {
         monitoring=true;
         String stored=DeviceSession.load(this).optString("token");
         if(stored.isEmpty()){stopSelf();return START_NOT_STICKY;}
+        chatMonitor.start(stored);
         getSystemService(NotificationManager.class).cancel(AUTH_NOTICE);
         if(!stored.equals(token)){
             token=stored;pending=-1;known=false;online=false;lastSuccessfulPoll=0L;updateOrderNotice();releaseAudio();
@@ -177,6 +180,7 @@ public final class OrderAlarmService extends Service {
         if(tone!=null){try{tone.stopTone();tone.release();}catch(Exception ignored){}tone=null;}
     }
     @Override public void onDestroy(){
+        if(chatMonitor!=null)chatMonitor.stop();
         running=false;monitoring=false;lastSuccessfulPoll=0L;handler.removeCallbacksAndMessages(null);releaseAudio();
         getSystemService(NotificationManager.class).cancel(ORDER_NOTICE);
         if(wake!=null&&wake.isHeld())wake.release();

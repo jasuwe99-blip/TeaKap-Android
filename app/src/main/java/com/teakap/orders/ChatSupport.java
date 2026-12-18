@@ -1,0 +1,275 @@
+package com.teakap.orders;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import javax.net.ssl.HttpsURLConnection;
+import org.json.*;
+
+/** Private staff support inbox. The device's existing encrypted, revocable session is reused. */
+final class ChatSupport {
+    static final int PICK_PHOTO=45;
+    static final String OPEN_EXTRA="open_teakap_chat";
+    private static final String URL_CHAT="https://jfmxqokkzyrthtpxgakl.supabase.co/functions/v1/teakap-chat";
+    private static final int GREEN=0xff008f55, INK=0xff17251e, GRAY=0xff65716b, WHITE=0xffffffff, BLUE=0xff0878d8, RED=0xffd92d3d;
+    private final MainActivity activity;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private AlertDialog dialog;
+    private LinearLayout body, list;
+    private ScrollView scroll;
+    private TextView badge,status,attachment,details;
+    private EditText message;
+    private Button send;
+    private String session="",thread="",mode="",version="",pendingId="";
+    private JSONObject photo, pendingPayload;
+    private boolean active=false,loading=false,sending=false,importing=false;
+    private int revision=0;
+    ChatSupport(MainActivity a){activity=a;}
+
+    static final class ApiException extends IOException {
+        final int status;
+        ApiException(int status,String text){super(text);this.status=status;}
+    }
+    static JSONObject request(String token,String action,JSONObject args)throws Exception{
+        if(token==null||token.isEmpty())throw new ApiException(401,"Device authorization required.");
+        JSONObject body=new JSONObject(args==null?"{}":args.toString());
+        body.put("action",action).put("token",token);
+        HttpsURLConnection c=(HttpsURLConnection)new URL(URL_CHAT).openConnection();
+        try{
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(9000);c.setReadTimeout(12000);
+            c.setRequestMethod("POST");c.setDoOutput(true);
+            c.setRequestProperty("Content-Type","application/json");
+            c.setRequestProperty("apikey",DeviceSession.PUBLIC_KEY);
+            c.setRequestProperty("Authorization","Bearer "+DeviceSession.PUBLIC_KEY);
+            byte[] data=body.toString().getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(data.length);
+            try(OutputStream out=c.getOutputStream()){out.write(data);}
+            int code=c.getResponseCode();
+            InputStream input=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+            ByteArrayOutputStream result=new ByteArrayOutputStream();
+            if(input!=null)try(InputStream in=input){byte[] bytes=new byte[8192];int n;while((n=in.read(bytes))!=-1){if(result.size()+n>2*1024*1024)throw new IOException("Chat response too large.");result.write(bytes,0,n);}}
+            JSONObject json;
+            try{json=new JSONObject(result.toString("UTF-8"));}catch(Exception e){throw new ApiException(code,"Chat connection unavailable.");}
+            if(code<200||code>=300||!json.optBoolean("success",false))throw new ApiException(code,json.optString("error","Chat request failed."));
+            return json;
+        }finally{c.disconnect();}
+    }
+    private int dp(float value){return (int)(activity.getResources().getDisplayMetrics().density*value+.5f);}
+    private GradientDrawable bg(int color,int rad){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(rad));return d;}
+    private LinearLayout col(){LinearLayout l=new LinearLayout(activity);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private LinearLayout row(){LinearLayout l=new LinearLayout(activity);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    private void add(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(-1,-2));}
+    private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(activity);v.setText(s);v.setTextColor(color);v.setTextSize(size);if(bold)v.setTypeface(null,Typeface.BOLD);return v;}
+    private Button button(String title,Runnable click){Button b=new Button(activity);b.setText(title);b.setAllCaps(false);b.setTextColor(GREEN);b.setOnClickListener(v->click.run());return b;}
+    private void toast(String s){Toast.makeText(activity,s,Toast.LENGTH_SHORT).show();}
+    private String currentToken(){return DeviceSession.load(activity).optString("token");}
+    private boolean valid(String token){return !activity.isDestroyed()&&!token.isEmpty()&&token.equals(currentToken());}
+    private boolean same(int stamp,String token){return stamp==revision&&valid(token)&&dialog!=null&&dialog.isShowing();}
+    private boolean owner(){return "owner".equals(DeviceSession.load(activity).optString("role"));}
+
+    View header(){
+        FrameLayout frame=new FrameLayout(activity);
+        LinearLayout stack=col();stack.setGravity(Gravity.CENTER);stack.setPadding(dp(7),dp(2),dp(7),dp(2));
+        View headset=new View(activity){
+            final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas c){super.onDraw(c);c.save();c.scale(getWidth()/24f,getHeight()/24f);
+                p.setColor(GREEN);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+                c.drawArc(3,2,21,20,180,180,false,p);c.drawLine(3,11,3,15,p);c.drawLine(21,11,21,16,p);
+                c.drawRoundRect(3,10,8,17,2,2,p);c.drawRoundRect(16,10,21,17,2,2,p);c.drawArc(12,13,21,22,0,90,false,p);c.drawLine(12,22,14,22,p);c.restore();
+            }
+        };
+        stack.addView(headset,new LinearLayout.LayoutParams(dp(24),dp(24)));
+        TextView label=text("Chat Teakap",10,GREEN,true);label.setGravity(Gravity.CENTER);add(stack,label);
+        frame.addView(stack,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        badge=text("",10,WHITE,true);badge.setGravity(Gravity.CENTER);badge.setBackground(bg(RED,12));badge.setPadding(dp(4),0,dp(4),0);badge.setMinWidth(dp(18));
+        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-2,dp(18),Gravity.TOP|Gravity.RIGHT);frame.addView(badge,bp);
+        frame.setContentDescription("Chat Teakap support inbox");frame.setOnClickListener(v->open());frame.setMinimumWidth(dp(76));updateBadge();return frame;
+    }
+    private void updateBadge(){if(badge==null)return;int n=Monitor.unread(currentToken());badge.setVisibility(n>0?View.VISIBLE:View.GONE);badge.setText(n>99?"99+":String.valueOf(n));}
+    private final Runnable tick=new Runnable(){@Override public void run(){if(!active)return;updateBadge();if(dialog!=null&&dialog.isShowing()&&!valid(session)){dialog.dismiss();toast("Device authorization changed.");}else if(dialog!=null&&dialog.isShowing())refresh();handler.postDelayed(this,6500);}};
+    void start(){active=true;handler.removeCallbacks(tick);handler.post(tick);openFromIntent();}
+    void stop(){active=false;handler.removeCallbacks(tick);}
+    void destroy(){stop();revision++;handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();clearDraft();session="";}
+    void openFromIntent(){Intent i=activity.getIntent();if(i!=null&&i.getBooleanExtra(OPEN_EXTRA,false)){i.removeExtra(OPEN_EXTRA);handler.post(this::open);}}
+    void open(){
+        String token=currentToken();if(token.isEmpty()){toast("Authorize this Tea Kap device first.");return;}
+        if(dialog!=null&&dialog.isShowing()){if(!token.equals(session)){dialog.dismiss();toast("Device authorization changed. Reopen chat.");}return;}
+        session=token;thread="";mode="inbox";version="";revision++;clearDraft();
+        body=col();body.setPadding(dp(15),dp(10),dp(15),dp(8));
+        dialog=new AlertDialog.Builder(activity).setTitle("Chat Teakap").setView(body).setNegativeButton("Close",null).create();
+        dialog.setOnDismissListener(d->{revision++;loading=false;sending=false;importing=false;clearDraft();session="";thread="";mode="";list=null;scroll=null;message=null;details=null;attachment=null;send=null;status=null;body=null;dialog=null;});
+        dialog.show();Window w=dialog.getWindow();if(w!=null){w.setFlags(WindowManager.LayoutParams.FLAG_SECURE,WindowManager.LayoutParams.FLAG_SECURE);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);w.setLayout((int)(activity.getResources().getDisplayMetrics().widthPixels*.96),(int)(activity.getResources().getDisplayMetrics().heightPixels*.88));}
+        showInbox();
+    }
+    private void prepare(String next){revision++;loading=false;sending=false;importing=false;mode=next;version="";if(body!=null)body.removeAllViews();}
+    private void makeList(){
+        scroll=new ScrollView(activity);scroll.setFillViewport(false);list=col();scroll.addView(list);
+        body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+    }
+    private void status(String s){if(status!=null)status.setText(s);}
+    private void showInbox(){
+        if(dialog==null)return;prepare("inbox");thread="";clearDraft();dialog.setTitle("Chat Teakap");
+        LinearLayout controls=row();TextView title=text("Customer messages",17,INK,true);controls.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        controls.addView(button("Refresh",()->refresh()),new LinearLayout.LayoutParams(-2,-2));add(body,controls);
+        if(owner())add(body,button("Edit automatic replies",this::showSettings));
+        status=text("Loading chats…",12,GRAY,false);add(body,status);makeList();
+        add(body,text("Chats expire 24 hours after the last message.",11,GRAY,false));refresh();
+    }
+    private String contextText(JSONObject c){
+        if(c==null)return "Guest";
+        StringBuilder b=new StringBuilder(c.optString("customer_name","Guest"));
+        if(c.has("order_number")&&!c.isNull("order_number"))b.append("\nOrder #").append(c.optString("order_number"));
+        append(b,"Mobile",c.optString("mobile_number",""));append(b,"Order status",c.optString("order_status",""));
+        if(c.has("total")&&!c.isNull("total"))b.append("\nTotal: ₱").append(String.format(Locale.US,"%.2f",c.optDouble("total",0)));
+        append(b,"Payment",c.optString("payment_status",""));append(b,"Method",c.optString("payment_method",""));return b.toString();
+    }
+    private static void append(StringBuilder b,String name,String value){if(value!=null&&!value.isEmpty()&&!value.equals("null"))b.append("\n").append(name).append(": ").append(value);}
+    private void drawInbox(JSONArray rows){
+        if(rows==null){status("Inbox unavailable.");return;}
+        if(rows.toString().equals(version))return;version=rows.toString();list.removeAllViews();
+        if(rows.length()==0){add(list,text("No active chats.",16,GRAY,false));return;}
+        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;String id=r.optString("id");JSONObject c=r.optJSONObject("context");int unread=r.optInt("unread");
+            LinearLayout card=row();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(bg(0xfff1f6f3,10));
+            LinearLayout left=col();add(left,text(c==null?"Guest":c.optString("customer_name","Guest"),16,INK,true));
+            if(c!=null&&c.has("order_number"))add(left,text("Order #"+c.optString("order_number"),12,GREEN,true));
+            add(left,text(r.optString("preview",""),14,GRAY,false));card.addView(left,new LinearLayout.LayoutParams(0,-2,1));
+            if(unread>0){TextView b=text(unread>99?"99+":String.valueOf(unread),13,WHITE,true);b.setGravity(Gravity.CENTER);b.setPadding(dp(8),dp(3),dp(8),dp(3));b.setBackground(bg(RED,12));card.addView(b,new LinearLayout.LayoutParams(-2,-2));}
+            card.setOnClickListener(v->showThread(id,c));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);list.addView(card,lp);
+        }
+    }
+    private void showThread(String id,JSONObject c){
+        if(dialog==null)return;prepare("thread");thread=id;clearDraft();dialog.setTitle("Chat Teakap");
+        add(body,button("‹  Back to messages",this::showInbox));details=text(contextText(c),13,INK,false);details.setPadding(dp(7),dp(5),dp(7),dp(5));details.setBackground(bg(0xffedf6f0,8));add(body,details);
+        status=text("Loading conversation…",12,GRAY,false);add(body,status);makeList();
+        LinearLayout compose=row();message=new EditText(activity);message.setHint("Type your reply");message.setTextSize(15);message.setMaxLines(3);message.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});message.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        message.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){pendingId="";pendingPayload=null;}public void afterTextChanged(Editable s){}});
+        compose.addView(message,new LinearLayout.LayoutParams(0,-2,1));send=button("Send",this::sendMessage);compose.addView(send,new LinearLayout.LayoutParams(-2,-2));add(body,compose);
+        LinearLayout photos=row();photos.addView(button("Attach photo",this::choosePhoto),new LinearLayout.LayoutParams(-2,-2));attachment=text("",12,GRAY,false);photos.addView(attachment,new LinearLayout.LayoutParams(0,-2,1));photos.addView(button("Remove",()->{if(!sending){photo=null;attachment.setText("");pendingPayload=null;pendingId="";}}),new LinearLayout.LayoutParams(-2,-2));add(body,photos);
+        add(body,text("Messages and photos expire 24 hours after the last message.",11,GRAY,false));refresh();
+    }
+    private void drawThread(JSONObject data){
+        if(data==null){status("Conversation unavailable.");return;}
+        details.setText(contextText(data.optJSONObject("context")));JSONArray rows=data.optJSONArray("messages");if(rows==null)return;StringBuilder key=new StringBuilder();for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r!=null)key.append(r.optString("id")).append(',');}
+        if(key.toString().equals(version))return;version=key.toString();list.removeAllViews();
+        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;boolean mine="staff".equals(r.optString("sender"));LinearLayout bubble=col();bubble.setPadding(dp(10),dp(8),dp(10),dp(6));bubble.setBackground(bg(mine?BLUE:0xffeef3f5,12));int fg=mine?WHITE:INK;
+            if(!r.optString("body").isEmpty())add(bubble,text(r.optString("body"),15,fg,false));
+            if(!r.isNull("image_mime")&&r.has("image_mime")){Button view=button("View photo",()->{});view.setOnClickListener(v->loadPhoto(r.optString("id"),bubble,view));add(bubble,view);}
+            add(bubble,text(("customer".equals(r.optString("sender"))?"Customer":mine?"Staff":"Automatic reply")+" · "+formatTime(r.optString("created_at")),10,mine?0xffe4f2ff:GRAY,false));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);if(mine)lp.leftMargin=dp(38);else lp.rightMargin=dp(38);list.addView(bubble,lp);
+        }
+        scroll.post(()->{if(scroll!=null)scroll.fullScroll(View.FOCUS_DOWN);});
+    }
+    private String formatTime(String stamp){
+        try{String value=stamp.replaceFirst("(\\.\\d+)", "").replace("Z","+00:00");java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.US);Date d=f.parse(value);return new java.text.SimpleDateFormat("MMM d, h:mm a",Locale.getDefault()).format(d);}catch(Exception e){return "";}
+    }
+    private void refresh(){
+        if(loading||sending||dialog==null||!dialog.isShowing()||"settings".equals(mode)||!valid(session))return;
+        final int stamp=revision;final String t=session,id=thread,m=mode;loading=true;
+        new Thread(()->{try{
+            JSONObject args=new JSONObject();if("thread".equals(m))args.put("thread_id",id).put("mark_read",true);
+            JSONObject result=request(t,"thread".equals(m)?"staff_get":"staff_inbox",args);
+            handler.post(()->{if(!same(stamp,t))return;loading=false;status("");if("thread".equals(m))drawThread(result.optJSONObject("data"));else drawInbox(result.optJSONArray("data"));updateBadge();});
+        }catch(Exception e){handler.post(()->{if(!same(stamp,t))return;loading=false;if(e instanceof ApiException&&((ApiException)e).status==404){showInbox();status("This conversation has expired.");}else status("Unable to load chats. Try Refresh.");});}},"TeaKap-chat-refresh").start();
+    }
+    private void choosePhoto(){if(sending||importing)return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);try{activity.startActivityForResult(i,PICK_PHOTO);}catch(Exception e){toast("No photo picker available.");}}
+    void photoResult(int code,Intent data){
+        if(code!=Activity.RESULT_OK||data==null||data.getData()==null||dialog==null||!mode.equals("thread")||sending)return;
+        final Uri uri=data.getData();final int stamp=revision;final String t=session;importing=true;attachment.setText("Preparing photo…");
+        new Thread(()->{try{JSONObject p=compressPhoto(uri);handler.post(()->{if(!same(stamp,t))return;importing=false;photo=p;pendingId="";pendingPayload=null;attachment.setText("Photo attached");});}catch(Exception e){handler.post(()->{if(!same(stamp,t))return;importing=false;attachment.setText(photo!=null?"Photo attached":"");toast("Choose a smaller JPG, PNG or WebP photo.");});}},"TeaKap-chat-photo").start();
+    }
+    private JSONObject compressPhoto(Uri uri)throws Exception{
+        if(!"content".equals(uri.getScheme()))throw new IOException("Invalid image");
+        BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+        try(InputStream in=activity.getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}
+        if(o.outWidth<=0||o.outHeight<=0||(long)o.outWidth*o.outHeight>100000000L)throw new IOException("Invalid image");
+        int sample=1;while(Math.max(o.outWidth,o.outHeight)/sample>1600)sample*=2;
+        o=new BitmapFactory.Options();o.inSampleSize=sample;Bitmap raw;
+        try(InputStream in=activity.getContentResolver().openInputStream(uri)){raw=BitmapFactory.decodeStream(in,null,o);}
+        if(raw==null)throw new IOException("Invalid image");
+        Bitmap bmp=raw;try{
+            float scale=Math.min(1f,1280f/Math.max(raw.getWidth(),raw.getHeight()));if(scale<1)bmp=Bitmap.createScaledBitmap(raw,Math.max(1,Math.round(raw.getWidth()*scale)),Math.max(1,Math.round(raw.getHeight()*scale)),true);
+            for(int quality=85;quality>=25;quality-=10){ByteArrayOutputStream out=new ByteArrayOutputStream();if(!bmp.compress(Bitmap.CompressFormat.JPEG,quality,out))break;byte[] bytes=out.toByteArray();if(bytes.length<=524288)return new JSONObject().put("mime","image/jpeg").put("base64",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP));}
+            throw new IOException("Photo too large");
+        }finally{if(bmp!=raw)bmp.recycle();raw.recycle();}
+    }
+    private void loadPhoto(String id,LinearLayout bubble,Button view){
+        final int stamp=revision;final String t=session,tid=thread;view.setEnabled(false);view.setText("Loading photo…");
+        new Thread(()->{try{JSONObject data=request(t,"staff_image",new JSONObject().put("thread_id",tid).put("message_id",id)).getJSONObject("data");byte[] bytes=android.util.Base64.decode(data.getString("image_base64"),android.util.Base64.DEFAULT);if(bytes.length>524288)throw new IOException("Photo too large");
+            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);if(opts.outWidth<=0||opts.outHeight<=0)throw new IOException("Invalid photo");int n=1;while(Math.max(opts.outWidth,opts.outHeight)/n>1600)n*=2;opts.inJustDecodeBounds=false;opts.inSampleSize=n;Bitmap bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);if(bitmap==null)throw new IOException("Invalid photo");
+            handler.post(()->{if(!same(stamp,t)||view.getParent()!=bubble){bitmap.recycle();return;}ImageView i=new ImageView(activity);i.setAdjustViewBounds(true);i.setMaxHeight(dp(400));i.setScaleType(ImageView.ScaleType.FIT_CENTER);i.setImageBitmap(bitmap);int index=bubble.indexOfChild(view);bubble.removeView(view);bubble.addView(i,index,new LinearLayout.LayoutParams(-1,-2));});
+        }catch(Exception e){handler.post(()->{if(same(stamp,t)){view.setEnabled(true);view.setText("Retry photo");status("Unable to load photo.");}});}},"TeaKap-chat-view-photo").start();
+    }
+    private void clearDraft(){photo=null;pendingPayload=null;pendingId="";}
+    private void sendMessage(){
+        if(sending||importing||message==null||!valid(session))return;String bodyText=message.getText().toString().trim();if(bodyText.isEmpty()&&photo==null)return;
+        final int stamp=revision;final String t=session,id=thread;final JSONObject payload;
+        try{if(pendingPayload==null){pendingId=UUID.randomUUID().toString();pendingPayload=new JSONObject().put("thread_id",id).put("message_id",pendingId).put("body",bodyText).put("image",photo==null?JSONObject.NULL:photo);}payload=pendingPayload;}catch(Exception e){return;}
+        sending=true;send.setEnabled(false);message.setEnabled(false);status("Sending…");
+        new Thread(()->{try{request(t,"staff_send",payload);handler.post(()->{if(!same(stamp,t))return;sending=false;send.setEnabled(true);message.setEnabled(true);message.setText("");attachment.setText("");clearDraft();status("");refresh();});}
+        catch(Exception e){handler.post(()->{if(!same(stamp,t))return;sending=false;send.setEnabled(true);message.setEnabled(true);if(e instanceof ApiException&&((ApiException)e).status==404){showInbox();status("This chat has expired.");}else status("Reply not confirmed. Tap Send to retry.");});}},"TeaKap-chat-send").start();
+    }
+    private EditText settingField(LinearLayout host,String name,int max){add(host,text(name,13,INK,true));EditText e=new EditText(activity);e.setTextSize(15);e.setMinLines(2);e.setMaxLines(7);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});add(host,e);return e;}
+    private void showSettings(){
+        if(dialog==null||!owner())return;prepare("settings");dialog.setTitle("Automatic replies");add(body,button("‹  Back to messages",this::showInbox));
+        status=text("Loading automatic replies…",12,GRAY,false);add(body,status);makeList();
+        EditText welcome=settingField(list,"Welcome message",500),online=settingField(list,"Online reply",500),offline=settingField(list,"Offline reply",500),quick=settingField(list,"Quick replies (one per line, up to 8)",810);
+        Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);
+        final String t=session;final int stamp=revision;
+        new Thread(()->{try{JSONObject c=request(t,"config",new JSONObject()).getJSONObject("data");handler.post(()->{if(!same(stamp,t))return;welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));JSONArray q=c.optJSONArray("quick_replies");StringBuilder lines=new StringBuilder();if(q!=null)for(int i=0;i<q.length();i++){if(i>0)lines.append("\n");lines.append(q.optString(i));}quick.setText(lines.toString());status("");save.setEnabled(true);});}catch(Exception e){handler.post(()->{if(same(stamp,t))status("Unable to load replies. Reopen settings.");});}},"TeaKap-chat-settings").start();
+        save.setOnClickListener(v->{if(!same(stamp,t)||!owner())return;JSONArray q=new JSONArray();for(String line:quick.getText().toString().split("\n")){line=line.trim();if(line.isEmpty())continue;if(line.length()>100){status("Keep each quick reply within 100 characters.");return;}q.put(line);}
+            String w=welcome.getText().toString().trim(),on=online.getText().toString().trim(),off=offline.getText().toString().trim();if(w.isEmpty()||on.isEmpty()||off.isEmpty()||q.length()>8){status("Enter all three replies and up to eight quick replies.");return;}
+            final JSONObject args;try{args=new JSONObject().put("welcome",w).put("online_reply",on).put("offline_reply",off).put("quick_replies",q);}catch(Exception e){return;}
+            save.setEnabled(false);status("Saving…");new Thread(()->{try{request(t,"staff_settings",args);handler.post(()->{if(same(stamp,t)){status("Automatic replies saved.");save.setEnabled(true);}});}catch(Exception e){handler.post(()->{if(same(stamp,t)){status("Unable to save automatic replies.");save.setEnabled(true);}});}},"TeaKap-chat-save-settings").start();
+        });
+    }
+
+    /** Runs alongside, not inside, the existing order alarm request loop. */
+    static final class Monitor {
+        private static final String CHANNEL="teakap_chat_messages_v1";
+        private static final int NOTICE=217;
+        private static volatile String countedToken="";
+        private static volatile int unreadCount=0;
+        private final Context context;
+        private final Handler handler=new Handler(Looper.getMainLooper());
+        private final Map<String,Integer> previous=new HashMap<>();
+        private String token="";
+        private boolean active=false,busy=false;
+        private int generation=0;
+        Monitor(Context context){this.context=context;}
+        static int unread(String token){return !token.isEmpty()&&token.equals(countedToken)?unreadCount:0;}
+        void start(String t){
+            if(!t.equals(token)){stop();token=t;previous.clear();}
+            if(active)return;active=true;handler.post(poll);
+        }
+        void stop(){active=false;generation++;busy=false;handler.removeCallbacksAndMessages(null);previous.clear();token="";countedToken="";unreadCount=0;try{context.getSystemService(NotificationManager.class).cancel(NOTICE);}catch(Exception ignored){}}
+        private final Runnable poll=new Runnable(){public void run(){if(!active)return;if(!token.equals(DeviceSession.load(context).optString("token"))){stop();return;}refresh();handler.postDelayed(this,10000);}};
+        private void refresh(){
+            if(busy)return;busy=true;String t=token;int g=generation;
+            new Thread(()->{try{JSONArray rows=request(t,"staff_inbox",new JSONObject()).getJSONArray("data");handler.post(()->{
+                if(!active||g!=generation||!t.equals(token))return;busy=false;int count=0;boolean newMessage=false;Map<String,Integer> next=new HashMap<>();
+                for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;String id=r.optString("id");int n=Math.max(0,r.optInt("unread"));count+=n;if(n>previous.getOrDefault(id,0))newMessage=true;next.put(id,n);}
+                int old=unreadCount;previous.clear();previous.putAll(next);countedToken=t;unreadCount=count;try{notifyChat(count,newMessage,old);}catch(Exception ignored){}
+            });}catch(Exception e){handler.post(()->{if(g!=generation)return;busy=false;if(e instanceof ApiException&&((ApiException)e).status==401)stop();});}},"TeaKap-chat-monitor").start();
+        }
+        private void notifyChat(int count,boolean alert,int old){
+            NotificationManager nm=context.getSystemService(NotificationManager.class);if(count==0){nm.cancel(NOTICE);return;}if(!alert&&count==old)return;
+            if(Build.VERSION.SDK_INT>=26){NotificationChannel ch=new NotificationChannel(CHANNEL,"Tea Kap customer messages",NotificationManager.IMPORTANCE_HIGH);ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);nm.createNotificationChannel(ch);}
+            Intent open=new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(OPEN_EXTRA,true);
+            PendingIntent pi=PendingIntent.getActivity(context,18,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(context,CHANNEL):new Notification.Builder(context);
+            b.setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle("Chat Teakap").setContentText(count+" unread customer message"+(count==1?"":"s")).setContentIntent(pi).setAutoCancel(true).setOnlyAlertOnce(!alert).setVisibility(Notification.VISIBILITY_PRIVATE).setPriority(Notification.PRIORITY_HIGH).setCategory(Notification.CATEGORY_MESSAGE);
+            if(Build.VERSION.SDK_INT<26&&alert)b.setDefaults(Notification.DEFAULT_SOUND|Notification.DEFAULT_VIBRATE);if(!alert)b.setOnlyAlertOnce(true);
+            nm.notify(NOTICE,b.build());
+        }
+    }
+}

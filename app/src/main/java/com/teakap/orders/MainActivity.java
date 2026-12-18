@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     final String[] states={"New","Preparing","Ready","Completed"};
     final ArrayList<Order> orders=new ArrayList<>();
     final Handler handler=new Handler(Looper.getMainLooper());
+    final ChatSupport chatSupport=new ChatSupport(this);
     LinearLayout root, content; android.content.SharedPreferences prefs;
     String screen="Orders"; int tab=0, next=1, volume=80; boolean silent=false,vibrate=true,testing=false;
     ToneGenerator tone; MediaPlayer customPlayer; String printer=""; long testUntil=0;
@@ -159,8 +160,9 @@ public class MainActivity extends Activity {
             cloudEpoch++;resetHistoryForSession();cloudBusy=false;cloudFresh=false;liveOrders=new JSONArray();
             cloudToken=token;cloudRole=saved.optString("role");cloudMessage=token.isEmpty()?"Device authorization required":"Connecting…";render();
         }
-        startMonitor();handler.removeCallbacks(cloudPoll);handler.post(cloudPoll);
+        startMonitor();handler.removeCallbacks(cloudPoll);handler.post(cloudPoll);chatSupport.start();
     }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(visible)chatSupport.openFromIntent();}
     @Override protected void onResume(){
         super.onResume();alarmActivityResumed=true;if(visible&&!cloudToken.isEmpty()){startMonitor();if(screen.equals("Settings"))render();}
     }
@@ -168,7 +170,7 @@ public class MainActivity extends Activity {
         alarmActivityResumed=false;handler.removeCallbacks(automaticAlarmSetup);super.onPause();
     }
     @Override protected void onStop(){
-        visible=false;handler.removeCallbacks(cloudPoll);super.onStop();
+        visible=false;chatSupport.stop();handler.removeCallbacks(cloudPoll);super.onStop();
     }
     void validateOrders(JSONArray rows)throws JSONException{
         for(int i=0;i<rows.length();i++){
@@ -1395,7 +1397,7 @@ public class MainActivity extends Activity {
     }};
     static class Order { int id,status=0; long fee=0; boolean paid=false; final long created=System.currentTimeMillis(); final long subtotal=35000; long total(){return subtotal+fee;} }
     @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("teakap_demo",MODE_PRIVATE);volume=prefs.getInt("volume",80);silent=prefs.getBoolean("silent",false);vibrate=prefs.getBoolean("vibrate",true);printer=prefs.getString("printer","");liveMode=true;cloudKey=DeviceSession.PUBLIC_KEY;JSONObject saved=DeviceSession.load(this);cloudToken=saved.optString("token");cloudRole=saved.optString("role");cloudMessage=cloudToken.isEmpty()?"Device authorization required":"Connecting…";prefs.edit().remove("live_mode").remove("cloud_anon_key").apply();setVolumeControlStream(AudioManager.STREAM_ALARM);getWindow().setStatusBarColor(WHITE);getWindow().setNavigationBarColor(WHITE);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);render();}
-    @Override public void onDestroy(){cloudEpoch++;cloudToken="";handler.removeCallbacksAndMessages(null);stopTone();super.onDestroy();}
+    @Override public void onDestroy(){chatSupport.destroy();cloudEpoch++;cloudToken="";handler.removeCallbacksAndMessages(null);stopTone();super.onDestroy();}
     void playAlarmSound(){
         if(alarmFile().isFile()&&!customSoundFailed){
             try{
@@ -1432,6 +1434,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==ChatSupport.PICK_PHOTO){chatSupport.photoResult(result,data);return;}
         if(request==SAVE_RECEIPT_JPG){finishReceiptPhoto(result,data);return;}
         if(request==SAVE_PAYMENT_PROOF){finishPaymentProof(result,data);return;}
         if(request==PICK_ALARM_MP3&&result==RESULT_OK&&data!=null&&data.getData()!=null)importAlarmMp3(data.getData());
@@ -1507,7 +1510,7 @@ public class MainActivity extends Activity {
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     void render(){
         root=vertical();root.setBackgroundColor(WHITE);setContentView(root);
-        LinearLayout head=row();head.setPadding(dp(16),dp(12),dp(16),dp(8));ImageView logo=new ImageView(this);logo.setImageResource(com.teakap.orders.R.drawable.teakap_leaf);head.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView title=text("Tea Kap",25,INK,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(text(cloudFresh?"LIVE":"OFFLINE",12,GRAY,true));add(root,head);
+        LinearLayout head=row();head.setPadding(dp(16),dp(12),dp(16),dp(8));ImageView logo=new ImageView(this);logo.setImageResource(com.teakap.orders.R.drawable.teakap_leaf);head.addView(logo,new LinearLayout.LayoutParams(dp(44),dp(44)));TextView title=text("Tea Kap",25,INK,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));head.addView(chatSupport.header(),new LinearLayout.LayoutParams(-2,-2));head.addView(text(cloudFresh?"LIVE":"OFFLINE",12,GRAY,true));add(root,head);
         TextView statusLabel=text(cloudMessage,12,GRAY,false);statusLabel.setPadding(dp(16),0,dp(16),dp(8));add(root,statusLabel);
         if(screen.equals("Orders")){LinearLayout tabs=row();for(int i=0;i<states.length;i++){final int n=i;LinearLayout item=vertical();FrameLayout tabLabel=new FrameLayout(this);TextView t=text(liveMode&&i==2?"Ready":states[i],13,tab==i?GREEN:GRAY,true);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(17),0,dp(10));tabLabel.addView(t,new FrameLayout.LayoutParams(-1,-2));int count=0;if(liveMode){for(int j=0;j<liveOrders.length();j++){JSONObject o=liveOrders.optJSONObject(j);if(o!=null&&liveTab(o)==i)count++;}}else for(Order o:orders)if(o.status==i)count++;if(i<2&&count>0){TextView number=text(count>99?"99+":String.valueOf(count),10,WHITE,true);number.setGravity(Gravity.CENTER);number.setIncludeFontPadding(false);number.setBackground(bg(0xffe53935,12));number.setMinWidth(dp(19));number.setPadding(dp(4),0,dp(4),0);FrameLayout.LayoutParams badgeParams=new FrameLayout.LayoutParams(-2,dp(19),Gravity.TOP|Gravity.RIGHT);badgeParams.topMargin=dp(1);badgeParams.rightMargin=dp(3);tabLabel.addView(number,badgeParams);tabLabel.setContentDescription(states[i]+", "+count+" orders");}add(item,tabLabel);View line=new View(this);line.setBackgroundColor(tab==i?GREEN:0xffe7ebe8);item.addView(line,new LinearLayout.LayoutParams(-1,dp(3)));item.setOnClickListener(v->{tab=n;render();});tabs.addView(item,new LinearLayout.LayoutParams(0,-2,1));}add(root,tabs);}
         ScrollView scroll=new ScrollView(this);content=vertical();content.setPadding(dp(16),dp(18),dp(16),dp(16));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
