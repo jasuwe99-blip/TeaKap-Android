@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.*;
 import android.text.*;
 import android.view.*;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.*;
 import java.net.URL;
@@ -105,13 +106,51 @@ final class ChatSupport {
         String token=currentToken();if(token.isEmpty()){toast("Authorize this Tea Kap device first.");return;}
         if(dialog!=null&&dialog.isShowing()){if(!token.equals(session)){dialog.dismiss();toast("Device authorization changed. Reopen chat.");}return;}
         session=token;thread="";mode="inbox";version="";revision++;clearDraft();
-        body=col();body.setPadding(dp(15),dp(10),dp(15),dp(8));
+        body=col();body.setPadding(dp(15),dp(10),dp(15),dp(8));body.setFocusableInTouchMode(true);
         dialog=new AlertDialog.Builder(activity).setTitle("Chat Teakap").setView(body).setNegativeButton("Close",null).create();
         dialog.setOnDismissListener(d->{revision++;loading=false;sending=false;importing=false;clearDraft();session="";thread="";mode="";list=null;scroll=null;message=null;details=null;attachment=null;send=null;status=null;body=null;dialog=null;});
-        dialog.show();Window w=dialog.getWindow();if(w!=null){w.setFlags(WindowManager.LayoutParams.FLAG_SECURE,WindowManager.LayoutParams.FLAG_SECURE);w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);w.setLayout((int)(activity.getResources().getDisplayMetrics().widthPixels*.96),(int)(activity.getResources().getDisplayMetrics().heightPixels*.88));}
+        dialog.show();
+        configureInputWindow();
+        Window w=dialog.getWindow();if(w!=null){w.setLayout((int)(activity.getResources().getDisplayMetrics().widthPixels*.96),WindowManager.LayoutParams.MATCH_PARENT);}
         showInbox();
     }
-    private void prepare(String next){revision++;loading=false;sending=false;importing=false;mode=next;version="";if(body!=null)body.removeAllViews();}
+    // AlertDialog initially receives an empty body, so Android may set
+    // ALT_FOCUSABLE_IM before our dynamic EditTexts are attached.
+    private void configureInputWindow(){
+        if(dialog==null)return;
+        Window w=dialog.getWindow();if(w==null)return;
+        w.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+            |WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            |WindowManager.LayoutParams.FLAG_SECURE);
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            |WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+    }
+    private void bindKeyboard(EditText field){
+        field.setFocusable(true);field.setFocusableInTouchMode(true);
+        field.setShowSoftInputOnFocus(true);
+        field.setOnClickListener(v->{
+            configureInputWindow();
+            field.requestFocus();
+            field.post(()->{
+                if(dialog==null||!dialog.isShowing()||!field.isAttachedToWindow()||!field.hasFocus())return;
+                InputMethodManager imm=(InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if(imm!=null)imm.showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+    }
+    private void prepare(String next){
+        if(dialog!=null){
+            View focused=dialog.getCurrentFocus();
+            if(focused!=null){
+                InputMethodManager imm=(InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if(imm!=null)imm.hideSoftInputFromWindow(focused.getWindowToken(),0);
+                focused.clearFocus();
+            }
+        }
+        revision++;loading=false;sending=false;importing=false;mode=next;version="";
+        if(body!=null){body.removeAllViews();body.requestFocus();}
+        configureInputWindow();
+    }
     private void makeList(){
         scroll=new ScrollView(activity);scroll.setFillViewport(false);list=col();scroll.addView(list);
         body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -151,11 +190,11 @@ final class ChatSupport {
         if(dialog==null)return;prepare("thread");thread=id;clearDraft();dialog.setTitle("Chat Teakap");
         add(body,button("‹  Back to messages",this::showInbox));details=text(contextText(c),13,INK,false);details.setPadding(dp(7),dp(5),dp(7),dp(5));details.setBackground(bg(0xffedf6f0,8));add(body,details);
         status=text("Loading conversation…",12,GRAY,false);add(body,status);makeList();
-        LinearLayout compose=row();message=new EditText(activity);message.setHint("Type your reply");message.setTextSize(15);message.setMaxLines(3);message.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});message.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        LinearLayout compose=row();message=new EditText(activity);message.setHint("Type your reply");message.setTextSize(15);message.setMaxLines(3);message.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});message.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);bindKeyboard(message);
         message.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){pendingId="";pendingPayload=null;}public void afterTextChanged(Editable s){}});
         compose.addView(message,new LinearLayout.LayoutParams(0,-2,1));send=button("Send",this::sendMessage);compose.addView(send,new LinearLayout.LayoutParams(-2,-2));add(body,compose);
         LinearLayout photos=row();photos.addView(button("Attach photo",this::choosePhoto),new LinearLayout.LayoutParams(-2,-2));attachment=text("",12,GRAY,false);photos.addView(attachment,new LinearLayout.LayoutParams(0,-2,1));photos.addView(button("Remove",()->{if(!sending){photo=null;attachment.setText("");pendingPayload=null;pendingId="";}}),new LinearLayout.LayoutParams(-2,-2));add(body,photos);
-        add(body,text("Messages and photos expire 24 hours after the last message.",11,GRAY,false));refresh();
+        add(body,text("Messages and photos expire 24 hours after the last message.",11,GRAY,false));configureInputWindow();refresh();
     }
     private void drawThread(JSONObject data){
         if(data==null){status("Conversation unavailable.");return;}
@@ -218,12 +257,12 @@ final class ChatSupport {
         new Thread(()->{try{request(t,"staff_send",payload);handler.post(()->{if(!same(stamp,t))return;sending=false;send.setEnabled(true);message.setEnabled(true);message.setText("");attachment.setText("");clearDraft();status("");refresh();});}
         catch(Exception e){handler.post(()->{if(!same(stamp,t))return;sending=false;send.setEnabled(true);message.setEnabled(true);if(e instanceof ApiException&&((ApiException)e).status==404){showInbox();status("This chat has expired.");}else status("Reply not confirmed. Tap Send to retry.");});}},"TeaKap-chat-send").start();
     }
-    private EditText settingField(LinearLayout host,String name,int max){add(host,text(name,13,INK,true));EditText e=new EditText(activity);e.setTextSize(15);e.setMinLines(2);e.setMaxLines(7);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});add(host,e);return e;}
+    private EditText settingField(LinearLayout host,String name,int max){add(host,text(name,13,INK,true));EditText e=new EditText(activity);e.setTextSize(15);e.setMinLines(2);e.setMaxLines(7);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});bindKeyboard(e);add(host,e);return e;}
     private void showSettings(){
         if(dialog==null||!owner())return;prepare("settings");dialog.setTitle("Automatic replies");add(body,button("‹  Back to messages",this::showInbox));
         status=text("Loading automatic replies…",12,GRAY,false);add(body,status);makeList();
         EditText welcome=settingField(list,"Welcome message",500),online=settingField(list,"Online reply",500),offline=settingField(list,"Offline reply",500),quick=settingField(list,"Quick replies (one per line, up to 8)",810);
-        Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);
+        Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);configureInputWindow();
         final String t=session;final int stamp=revision;
         new Thread(()->{try{JSONObject c=request(t,"config",new JSONObject()).getJSONObject("data");handler.post(()->{if(!same(stamp,t))return;welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));JSONArray q=c.optJSONArray("quick_replies");StringBuilder lines=new StringBuilder();if(q!=null)for(int i=0;i<q.length();i++){if(i>0)lines.append("\n");lines.append(q.optString(i));}quick.setText(lines.toString());status("");save.setEnabled(true);});}catch(Exception e){handler.post(()->{if(same(stamp,t))status("Unable to load replies. Reopen settings.");});}},"TeaKap-chat-settings").start();
         save.setOnClickListener(v->{if(!same(stamp,t)||!owner())return;JSONArray q=new JSONArray();for(String line:quick.getText().toString().split("\n")){line=line.trim();if(line.isEmpty())continue;if(line.length()>100){status("Keep each quick reply within 100 characters.");return;}q.put(line);}
