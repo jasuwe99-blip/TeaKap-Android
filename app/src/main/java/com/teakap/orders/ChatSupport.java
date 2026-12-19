@@ -295,10 +295,10 @@ final class ChatSupport {
         if(rows.length()==0)status("No messages yet. You can send the first message.");
         StringBuilder key=new StringBuilder();for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r!=null)key.append(r.optString("id")).append(',');}
         if(key.toString().equals(version))return;version=key.toString();list.removeAllViews();
-        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;boolean mine="staff".equals(r.optString("sender"));LinearLayout bubble=col();bubble.setPadding(dp(10),dp(8),dp(10),dp(6));bubble.setBackground(bg(mine?BLUE:0xffeef3f5,12));int fg=mine?WHITE:INK;
+        for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r==null)continue;String sender=r.optString("sender");boolean mine="staff".equals(sender),customer="customer".equals(sender);LinearLayout bubble=col();bubble.setPadding(dp(10),dp(8),dp(10),dp(6));bubble.setBackground(bg(customer?0xff0868c8:mine?0xff087b4c:0xffeef3f5,12));int fg=(mine||customer)?WHITE:INK;
             if(!r.optString("body").isEmpty())add(bubble,text(r.optString("body"),15,fg,false));
             if(!r.isNull("image_mime")&&r.has("image_mime")){Button view=button("View photo",()->{});view.setOnClickListener(v->loadPhoto(r.optString("id"),bubble,view));add(bubble,view);}
-            add(bubble,text(("customer".equals(r.optString("sender"))?"Customer":mine?"Staff":"Automatic reply")+" · "+formatTime(r.optString("created_at")),10,mine?0xffe4f2ff:GRAY,false));
+            add(bubble,text(("customer".equals(r.optString("sender"))?"Customer":mine?"Staff":"Automatic reply")+" · "+formatTime(r.optString("created_at")),10,customer?0xffe4f2ff:mine?0xffe1f7e9:GRAY,false));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);if(mine)lp.leftMargin=dp(38);else lp.rightMargin=dp(38);list.addView(bubble,lp);
         }
         scroll.post(()->{if(scroll!=null)scroll.fullScroll(View.FOCUS_DOWN);});
@@ -399,7 +399,27 @@ final class ChatSupport {
         updateQuickCount(count,addQuick,entries);
     }
     private void showSettings(){
+        if(dialog==null||!mayEditQuickReplies()||!valid(session))return;
+        final String t=session;final int stamp=revision;
+        showAccountPin("Enter the PIN used to log in to this account to edit automatic replies.",pinValue->{
+            if(!same(stamp,t))return;
+            status("Verifying PIN…");
+            new Thread(()->{
+                try{
+                    JSONObject c=request(t,"staff_unlock_settings",new JSONObject().put("pin",pinValue)).getJSONObject("data");
+                    handler.post(()->{if(same(stamp,t))showSettingsUnlocked(c);});
+                }catch(Exception e){
+                    final String reason=e instanceof ApiException?e.getMessage():"Unable to verify PIN. Check your connection.";
+                    handler.post(()->{if(same(stamp,t)){status(reason);toast(reason);}});
+                }
+            },"TeaKap-chat-unlock-settings").start();
+        });
+    }
+    private void showSettingsUnlocked(JSONObject configuration){
         if(dialog==null||!mayEditQuickReplies())return;
+        final String[] editGrant={configuration.optString("edit_grant")};
+        final long[] editExpiry={configuration.optLong("edit_expires_at",0)};
+        if(editGrant[0].isEmpty()||editExpiry[0]<=0){toast("Unable to authorize the editor.");return;}
         final boolean editGeneral=owner();
         prepare("settings");dialog.setTitle("Automatic replies");
         add(body,button("‹  Back to messages",this::showInbox));
@@ -422,26 +442,19 @@ final class ChatSupport {
         Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);configureInputWindow();
         setEditorEnabled(editor,false);
         final String t=session;final int stamp=revision;
-        new Thread(()->{
-            try{
-                JSONObject c=request(t,"staff_config",new JSONObject()).getJSONObject("data");
-                handler.post(()->{
-                    if(!same(stamp,t))return;
-                    welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));
-                    JSONArray q=c.optJSONArray("quick_replies"),ids=c.optJSONArray("quick_reply_ids");JSONObject responses=c.optJSONObject("quick_responses");
-                    settingsVersion[0]=c.optLong("quick_settings_version",-1);
-                    if(q==null||ids==null||ids.length()!=q.length()||settingsVersion[0]<0){status("Unable to load secure reply settings. Reopen settings.");return;}
-                    for(int i=0;i<q.length();i++){
-                        String label=q.optString(i),id=ids.optString(i);
-                        if(!validUuid(id)||!savedIds.add(id)){status("Unable to load secure reply settings.");return;}
-                        addQuickReply(quickHost,entries,count,addQuick,label,responses==null?"":responses.optString(label,""),id);
-                    }
-                    setEditorEnabled(editor,true);
-                    welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
-                    updateQuickCount(count,addQuick,entries);status("");save.setEnabled(true);
-                });
-            }catch(Exception e){handler.post(()->{if(same(stamp,t))status("Unable to load replies. Reopen settings.");});}
-        },"TeaKap-chat-settings").start();
+        JSONObject c=configuration;
+        welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));
+        JSONArray qLoaded=c.optJSONArray("quick_replies"),idsLoaded=c.optJSONArray("quick_reply_ids");JSONObject responsesLoaded=c.optJSONObject("quick_responses");
+        settingsVersion[0]=c.optLong("quick_settings_version",-1);
+        if(qLoaded==null||idsLoaded==null||idsLoaded.length()!=qLoaded.length()||settingsVersion[0]<0){status("Unable to load secure reply settings. Reopen settings.");return;}
+        for(int i=0;i<qLoaded.length();i++){
+            String label=qLoaded.optString(i),id=idsLoaded.optString(i);
+            if(!validUuid(id)||!savedIds.add(id)){status("Unable to load secure reply settings.");return;}
+            addQuickReply(quickHost,entries,count,addQuick,label,responsesLoaded==null?"":responsesLoaded.optString(label,""),id);
+        }
+        setEditorEnabled(editor,true);
+        welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
+        updateQuickCount(count,addQuick,entries);status("");save.setEnabled(true);
         save.setOnClickListener(v->{
             if(!same(stamp,t)||!mayEditQuickReplies())return;
             JSONArray q=new JSONArray(),ids=new JSONArray();JSONObject responses=new JSONObject();Set<String> labels=new HashSet<>(),nextIds=new HashSet<>();
@@ -456,22 +469,35 @@ final class ChatSupport {
                 if(editGeneral&&(w.isEmpty()||on.isEmpty()||off.isEmpty())){status("Enter all three general replies.");return;}
                 final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses).put("quick_reply_ids",ids).put("quick_settings_version",settingsVersion[0]);
                 if(editGeneral)args.put("welcome",w).put("online_reply",on).put("offline_reply",off);
+                final boolean deleting=!nextIds.containsAll(savedIds);
+                final boolean renew=editGrant[0].isEmpty()||System.currentTimeMillis()>=editExpiry[0]-5000;
                 PinAction submit=pinValue->{
                     if(!same(stamp,t)||!mayEditQuickReplies())return;
                     setEditorEnabled(editor,false);save.setEnabled(false);status("Saving…");
                     new Thread(()->{
-                        String result;JSONObject saved=null;
+                        String result;JSONObject saved=null,renewed=null;boolean grantRejected=false;
                         try{
-                            JSONObject payload=new JSONObject(args.toString());
-                            if(!pinValue.isEmpty())payload.put("pin",pinValue);
+                            String grant=editGrant[0];
+                            if(renew){
+                                renewed=request(t,"staff_unlock_settings",new JSONObject().put("pin",pinValue)).getJSONObject("data");
+                                grant=renewed.optString("edit_grant");
+                                if(grant.isEmpty())throw new IOException("No editor authorization");
+                            }
+                            JSONObject payload=new JSONObject(args.toString()).put("edit_grant",grant);
+                            if(deleting)payload.put("pin",pinValue);
                             saved=request(t,"staff_quick_settings",payload).getJSONObject("data");
                             result="Automatic replies saved.";
                         }catch(Exception e){
                             result=e instanceof ApiException?e.getMessage():"Unable to save automatic replies. Try again.";
+                            grantRejected=e instanceof ApiException&&((ApiException)e).status==403&&result.startsWith("Editor PIN authorization");
                         }
-                        final String outcome=result;final JSONObject savedResult=saved;
+                        final String outcome=result;final JSONObject savedResult=saved,renewedResult=renewed;final boolean reauthorize=grantRejected;
                         handler.post(()->{
                             if(!same(stamp,t))return;
+                            if(renewedResult!=null){
+                                editGrant[0]=renewedResult.optString("edit_grant");editExpiry[0]=renewedResult.optLong("edit_expires_at",0);
+                            }
+                            if(reauthorize){editGrant[0]="";editExpiry[0]=0;}
                             if(savedResult!=null){
                                 settingsVersion[0]=savedResult.optLong("quick_settings_version",-1);
                                 savedIds.clear();savedIds.addAll(nextIds);
@@ -481,16 +507,17 @@ final class ChatSupport {
                         });
                     },"TeaKap-chat-save-settings").start();
                 };
-                if(!nextIds.containsAll(savedIds))showDeletePin(submit);
+                if(deleting)showAccountPin("Enter the PIN used to log in to this account to delete the selected quick replies.",submit);
+                else if(renew)showAccountPin("Your editor authorization expired. Enter your login PIN to save the changes.",submit);
                 else submit.accept("");
             }catch(JSONException e){status("Unable to prepare automatic replies.");}
         });
     }
 
     private interface PinAction { void accept(String pin); }
-    private void showDeletePin(PinAction onConfirm){
+    private void showAccountPin(String instruction,PinAction onConfirm){
         LinearLayout form=col();form.setPadding(dp(20),dp(10),dp(20),dp(4));
-        add(form,text("Enter the PIN used to log in to this account to delete the selected quick replies.",14,INK,false));
+        add(form,text(instruction,14,INK,false));
         EditText pin=new EditText(activity);pin.setHint("Enter login PIN");
         pin.setSingleLine(true);
         pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -550,4 +577,5 @@ final class ChatSupport {
         }
     }
 }
+
 
