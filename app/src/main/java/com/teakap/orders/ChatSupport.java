@@ -375,7 +375,8 @@ final class ChatSupport {
         count.setText("Quick replies ("+entries.size()+"/"+MAX_QUICK_REPLIES+")");
         addQuick.setEnabled(entries.size()<MAX_QUICK_REPLIES);
     }
-    private void addQuickReply(LinearLayout host,List<QuickReplyFields> entries,TextView count,Button addQuick,String label,String response,String id){
+    private interface QuickDeleteAction { void accept(QuickReplyFields entry); }
+    private void addQuickReply(LinearLayout host,List<QuickReplyFields> entries,TextView count,Button addQuick,String label,String response,String id,QuickDeleteAction onDelete){
         if(entries.size()>=MAX_QUICK_REPLIES)return;
         LinearLayout card=col();
         card.setPadding(dp(12),dp(10),dp(12),dp(10));
@@ -395,7 +396,7 @@ final class ChatSupport {
         EditText answer=settingField(card,"Automatic response",500);
         answer.setHint("Enter the message sent automatically");answer.setText(response);
         QuickReplyFields entry=new QuickReplyFields(card,question,answer,id);entries.add(entry);
-        remove.setOnClickListener(v->{entries.remove(entry);host.removeView(card);updateQuickCount(count,addQuick,entries);});
+        remove.setOnClickListener(v->onDelete.accept(entry));
         updateQuickCount(count,addQuick,entries);
     }
     private void showSettings(){
@@ -429,19 +430,47 @@ final class ChatSupport {
         EditText welcome=settingField(editor,"Welcome message",500),online=settingField(editor,"Online reply",500),offline=settingField(editor,"Offline reply",500);
         if(!editGeneral)add(editor,text("Welcome, online and offline replies can only be changed by the owner.",12,GRAY,false));
         TextView count=text("Quick replies (0/8)",15,INK,true);add(editor,count);
-        add(editor,text("Set a question and its automatic response. Deleting a saved reply requires your own login PIN when you save.",12,GRAY,false));
+        add(editor,text("Set a question and its automatic response. Each Delete button requires your own login PIN.",12,GRAY,false));
         LinearLayout quickHost=col();add(editor,quickHost);
         List<QuickReplyFields> entries=new ArrayList<>();
         Set<String> savedIds=new HashSet<>();
+        Map<String,String> approvedDeletes=new HashMap<>();
         long[] settingsVersion={-1};
         Button addQuick=button("+ Add quick reply",()->{});add(editor,addQuick);
-        addQuick.setOnClickListener(v->{
-            addQuickReply(quickHost,entries,count,addQuick,"","",UUID.randomUUID().toString());
-            settingsScroll.post(()->{if(settingsScroll.isAttachedToWindow())settingsScroll.fullScroll(View.FOCUS_DOWN);});
-        });
         Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);configureInputWindow();
         setEditorEnabled(editor,false);
         final String t=session;final int stamp=revision;
+        QuickDeleteAction deleteReply=entry->{
+            if(!same(stamp,t)||!mayEditQuickReplies()||!entries.contains(entry))return;
+            showAccountPin("Enter the PIN used to log in to this account to delete this quick reply.",pinValue->{
+                if(!same(stamp,t)||!entries.contains(entry))return;
+                setEditorEnabled(editor,false);save.setEnabled(false);status("Verifying PIN…");
+                new Thread(()->{
+                    JSONObject approval=null;String error="";
+                    try{
+                        approval=request(t,"staff_authorize_quick_delete",new JSONObject().put("quick_reply_id",entry.id).put("quick_settings_version",settingsVersion[0]).put("pin",pinValue)).getJSONObject("data");
+                        if(approval.optString("delete_grant").isEmpty()||approval.optString("edit_grant").isEmpty())throw new IOException("Missing deletion approval");
+                    }catch(Exception e){approval=null;error=e instanceof ApiException?e.getMessage():"Unable to verify PIN. Try again.";}
+                    final JSONObject verified=approval;final String reason=error;
+                    handler.post(()->{
+                        if(!same(stamp,t))return;
+                        if(verified!=null){
+                            // Only a verified PIN permits this row to leave the editor.
+                            if(savedIds.contains(entry.id))approvedDeletes.put(entry.id,verified.optString("delete_grant"));
+                            editGrant[0]=verified.optString("edit_grant");editExpiry[0]=verified.optLong("edit_expires_at",0);
+                            entries.remove(entry);quickHost.removeView(entry.card);
+                            status("Quick reply marked for deletion. Save to apply.");
+                        }else{status(reason);toast(reason);}
+                        setEditorEnabled(editor,true);welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
+                        updateQuickCount(count,addQuick,entries);save.setEnabled(settingsVersion[0]>=0);
+                    });
+                },"TeaKap-chat-delete-pin").start();
+            });
+        };
+        addQuick.setOnClickListener(v->{
+            addQuickReply(quickHost,entries,count,addQuick,"","",UUID.randomUUID().toString(),deleteReply);
+            settingsScroll.post(()->{if(settingsScroll.isAttachedToWindow())settingsScroll.fullScroll(View.FOCUS_DOWN);});
+        });
         JSONObject c=configuration;
         welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));
         JSONArray qLoaded=c.optJSONArray("quick_replies"),idsLoaded=c.optJSONArray("quick_reply_ids");JSONObject responsesLoaded=c.optJSONObject("quick_responses");
@@ -450,7 +479,7 @@ final class ChatSupport {
         for(int i=0;i<qLoaded.length();i++){
             String label=qLoaded.optString(i),id=idsLoaded.optString(i);
             if(!validUuid(id)||!savedIds.add(id)){status("Unable to load secure reply settings.");return;}
-            addQuickReply(quickHost,entries,count,addQuick,label,responsesLoaded==null?"":responsesLoaded.optString(label,""),id);
+            addQuickReply(quickHost,entries,count,addQuick,label,responsesLoaded==null?"":responsesLoaded.optString(label,""),id,deleteReply);
         }
         setEditorEnabled(editor,true);
         welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
@@ -467,9 +496,14 @@ final class ChatSupport {
                 }
                 String w=welcome.getText().toString().trim(),on=online.getText().toString().trim(),off=offline.getText().toString().trim();
                 if(editGeneral&&(w.isEmpty()||on.isEmpty()||off.isEmpty())){status("Enter all three general replies.");return;}
-                final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses).put("quick_reply_ids",ids).put("quick_settings_version",settingsVersion[0]);
+                JSONObject deletionGrants=new JSONObject();
+                for(String id:savedIds)if(!nextIds.contains(id)){
+                    String approval=approvedDeletes.get(id);
+                    if(approval==null||approval.isEmpty()){status("Verify each deleted quick reply with your login PIN.");return;}
+                    deletionGrants.put(id,approval);
+                }
+                final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses).put("quick_reply_ids",ids).put("quick_settings_version",settingsVersion[0]).put("delete_grants",deletionGrants);
                 if(editGeneral)args.put("welcome",w).put("online_reply",on).put("offline_reply",off);
-                final boolean deleting=!nextIds.containsAll(savedIds);
                 final boolean renew=editGrant[0].isEmpty()||System.currentTimeMillis()>=editExpiry[0]-5000;
                 PinAction submit=pinValue->{
                     if(!same(stamp,t)||!mayEditQuickReplies())return;
@@ -484,7 +518,6 @@ final class ChatSupport {
                                 if(grant.isEmpty())throw new IOException("No editor authorization");
                             }
                             JSONObject payload=new JSONObject(args.toString()).put("edit_grant",grant);
-                            if(deleting)payload.put("pin",pinValue);
                             saved=request(t,"staff_quick_settings",payload).getJSONObject("data");
                             result="Automatic replies saved.";
                         }catch(Exception e){
@@ -500,15 +533,14 @@ final class ChatSupport {
                             if(reauthorize){editGrant[0]="";editExpiry[0]=0;}
                             if(savedResult!=null){
                                 settingsVersion[0]=savedResult.optLong("quick_settings_version",-1);
-                                savedIds.clear();savedIds.addAll(nextIds);
+                                savedIds.clear();savedIds.addAll(nextIds);approvedDeletes.clear();
                             }
                             setEditorEnabled(editor,true);welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
                             updateQuickCount(count,addQuick,entries);status(outcome);save.setEnabled(settingsVersion[0]>=0);
                         });
                     },"TeaKap-chat-save-settings").start();
                 };
-                if(deleting)showAccountPin("Enter the PIN used to log in to this account to delete the selected quick replies.",submit);
-                else if(renew)showAccountPin("Your editor authorization expired. Enter your login PIN to save the changes.",submit);
+                if(renew)showAccountPin("Your editor authorization expired. Enter your login PIN to save the changes.",submit);
                 else submit.accept("");
             }catch(JSONException e){status("Unable to prepare automatic replies.");}
         });
