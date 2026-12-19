@@ -253,7 +253,7 @@ final class ChatSupport {
         if(dialog==null)return;prepare("inbox");thread="";clearDraft();dialog.setTitle("Chat Teakap");
         LinearLayout controls=row();TextView title=text("Customer messages",17,INK,true);controls.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         controls.addView(button("Refresh",()->refresh()),new LinearLayout.LayoutParams(-2,-2));add(body,controls);
-        if(owner())add(body,button("Edit automatic replies",this::showSettings));
+        if(mayEditQuickReplies())add(body,button("Edit automatic replies",this::showSettings));
         status=text("Loading chats…",12,GRAY,false);add(body,status);makeList();
         add(body,text("Chats expire 24 hours after the last message.",11,GRAY,false));refresh();
     }
@@ -353,17 +353,115 @@ final class ChatSupport {
         catch(Exception e){handler.post(()->{if(!same(stamp,t))return;sending=false;send.setEnabled(true);message.setEnabled(true);if(e instanceof ApiException&&((ApiException)e).status==404){showInbox();status("This chat has expired.");}else status("Reply not confirmed. Tap Send to retry.");});}},"TeaKap-chat-send").start();
     }
     private EditText settingField(LinearLayout host,String name,int max){add(host,text(name,13,INK,true));EditText e=new EditText(activity);e.setTextSize(15);e.setMinLines(2);e.setMaxLines(7);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});bindKeyboard(e);add(host,e);return e;}
+    private static final int MAX_QUICK_REPLIES=8;
+    private static final class QuickReplyFields {
+        final LinearLayout card;
+        final EditText question,response;
+        QuickReplyFields(LinearLayout card,EditText question,EditText response){this.card=card;this.question=question;this.response=response;}
+    }
+    private boolean mayEditQuickReplies(){
+        String role=DeviceSession.load(activity).optString("role");
+        return "owner".equals(role)||"staff".equals(role);
+    }
+    private void setEditorEnabled(View view,boolean enabled){
+        view.setEnabled(enabled);
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++)setEditorEnabled(group.getChildAt(i),enabled);
+        }
+    }
+    private void updateQuickCount(TextView count,Button addQuick,List<QuickReplyFields> entries){
+        count.setText("Quick replies ("+entries.size()+"/"+MAX_QUICK_REPLIES+")");
+        addQuick.setEnabled(entries.size()<MAX_QUICK_REPLIES);
+    }
+    private void addQuickReply(LinearLayout host,List<QuickReplyFields> entries,TextView count,Button addQuick,String label,String response){
+        if(entries.size()>=MAX_QUICK_REPLIES)return;
+        LinearLayout card=col();
+        card.setPadding(dp(12),dp(10),dp(12),dp(10));
+        GradientDrawable background=bg(0xfff4f9f6,10);
+        background.setStroke(dp(1),0xffd7e5dc);
+        card.setBackground(background);
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);
+        cp.setMargins(0,dp(8),0,dp(6));
+        host.addView(card,cp);
+        LinearLayout top=row();
+        top.addView(text("Quick reply",14,INK,true),new LinearLayout.LayoutParams(0,-2,1));
+        Button remove=button("Delete",()->{});remove.setTextColor(RED);
+        top.addView(remove,new LinearLayout.LayoutParams(-2,-2));add(card,top);
+        EditText question=new EditText(activity);question.setTextSize(15);
+        question.setSingleLine(true);question.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
+        question.setHint("e.g. Follow up my order");question.setText(label);bindKeyboard(question);add(card,question);
+        EditText answer=settingField(card,"Automatic response",500);
+        answer.setHint("Enter the message sent automatically");answer.setText(response);
+        QuickReplyFields entry=new QuickReplyFields(card,question,answer);entries.add(entry);
+        remove.setOnClickListener(v->{entries.remove(entry);host.removeView(card);updateQuickCount(count,addQuick,entries);});
+        updateQuickCount(count,addQuick,entries);
+    }
     private void showSettings(){
-        if(dialog==null||!owner())return;prepare("settings");dialog.setTitle("Automatic replies");add(body,button("‹  Back to messages",this::showInbox));
+        if(dialog==null||!mayEditQuickReplies())return;
+        final boolean editGeneral=owner();
+        prepare("settings");dialog.setTitle("Automatic replies");
+        add(body,button("‹  Back to messages",this::showInbox));
         status=text("Loading automatic replies…",12,GRAY,false);add(body,status);makeList();
-        EditText welcome=settingField(list,"Welcome message",500),online=settingField(list,"Online reply",500),offline=settingField(list,"Offline reply",500),quick=settingField(list,"Quick replies (one per line, up to 8)",810);
+        final LinearLayout editor=list;
+        final ScrollView settingsScroll=scroll;
+        EditText welcome=settingField(editor,"Welcome message",500),online=settingField(editor,"Online reply",500),offline=settingField(editor,"Offline reply",500);
+        if(!editGeneral)add(editor,text("Welcome, online and offline replies can only be changed by the owner.",12,GRAY,false));
+        TextView count=text("Quick replies (0/8)",15,INK,true);add(editor,count);
+        add(editor,text("Set a question and its automatic response. A blank response uses the normal chat behavior.",12,GRAY,false));
+        LinearLayout quickHost=col();add(editor,quickHost);
+        List<QuickReplyFields> entries=new ArrayList<>();
+        Button addQuick=button("+ Add quick reply",()->{});add(editor,addQuick);
+        addQuick.setOnClickListener(v->{
+            addQuickReply(quickHost,entries,count,addQuick,"","");
+            settingsScroll.post(()->{if(settingsScroll.isAttachedToWindow())settingsScroll.fullScroll(View.FOCUS_DOWN);});
+        });
         Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);configureInputWindow();
+        setEditorEnabled(editor,false);
         final String t=session;final int stamp=revision;
-        new Thread(()->{try{JSONObject c=request(t,"config",new JSONObject()).getJSONObject("data");handler.post(()->{if(!same(stamp,t))return;welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));JSONArray q=c.optJSONArray("quick_replies");StringBuilder lines=new StringBuilder();if(q!=null)for(int i=0;i<q.length();i++){if(i>0)lines.append("\n");lines.append(q.optString(i));}quick.setText(lines.toString());status("");save.setEnabled(true);});}catch(Exception e){handler.post(()->{if(same(stamp,t))status("Unable to load replies. Reopen settings.");});}},"TeaKap-chat-settings").start();
-        save.setOnClickListener(v->{if(!same(stamp,t)||!owner())return;JSONArray q=new JSONArray();for(String line:quick.getText().toString().split("\n")){line=line.trim();if(line.isEmpty())continue;if(line.length()>100){status("Keep each quick reply within 100 characters.");return;}q.put(line);}
-            String w=welcome.getText().toString().trim(),on=online.getText().toString().trim(),off=offline.getText().toString().trim();if(w.isEmpty()||on.isEmpty()||off.isEmpty()||q.length()>8){status("Enter all three replies and up to eight quick replies.");return;}
-            final JSONObject args;try{args=new JSONObject().put("welcome",w).put("online_reply",on).put("offline_reply",off).put("quick_replies",q);}catch(Exception e){return;}
-            save.setEnabled(false);status("Saving…");new Thread(()->{try{request(t,"staff_settings",args);handler.post(()->{if(same(stamp,t)){status("Automatic replies saved.");save.setEnabled(true);}});}catch(Exception e){handler.post(()->{if(same(stamp,t)){status("Unable to save automatic replies.");save.setEnabled(true);}});}},"TeaKap-chat-save-settings").start();
+        new Thread(()->{
+            try{
+                JSONObject c=request(t,"staff_config",new JSONObject()).getJSONObject("data");
+                handler.post(()->{
+                    if(!same(stamp,t))return;
+                    welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));
+                    JSONArray q=c.optJSONArray("quick_replies");JSONObject responses=c.optJSONObject("quick_responses");
+                    if(q!=null)for(int i=0;i<q.length();i++){
+                        String label=q.optString(i);addQuickReply(quickHost,entries,count,addQuick,label,responses==null?"":responses.optString(label,""));
+                    }
+                    setEditorEnabled(editor,true);
+                    welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
+                    updateQuickCount(count,addQuick,entries);status("");save.setEnabled(true);
+                });
+            }catch(Exception e){handler.post(()->{if(same(stamp,t))status("Unable to load replies. Reopen settings.");});}
+        },"TeaKap-chat-settings").start();
+        save.setOnClickListener(v->{
+            if(!same(stamp,t)||!mayEditQuickReplies())return;
+            JSONArray q=new JSONArray();JSONObject responses=new JSONObject();Set<String> labels=new HashSet<>();
+            try{
+                for(QuickReplyFields entry:entries){
+                    String label=entry.question.getText().toString().trim(),answer=entry.response.getText().toString().trim();
+                    if(label.isEmpty()){status("Enter a question or delete the empty quick reply.");return;}
+                    if(!labels.add(label)){status("Each quick reply must have a unique question.");return;}
+                    q.put(label);if(!answer.isEmpty())responses.put(label,answer);
+                }
+                String w=welcome.getText().toString().trim(),on=online.getText().toString().trim(),off=offline.getText().toString().trim();
+                if(editGeneral&&(w.isEmpty()||on.isEmpty()||off.isEmpty())){status("Enter all three general replies.");return;}
+                final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses);
+                if(editGeneral)args.put("welcome",w).put("online_reply",on).put("offline_reply",off);
+                setEditorEnabled(editor,false);save.setEnabled(false);status("Saving…");
+                new Thread(()->{
+                    String result;
+                    try{request(t,"staff_quick_settings",args);result="Automatic replies saved.";}
+                    catch(Exception e){result="Unable to save automatic replies. Try again.";}
+                    final String outcome=result;
+                    handler.post(()->{
+                        if(!same(stamp,t))return;
+                        setEditorEnabled(editor,true);welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
+                        updateQuickCount(count,addQuick,entries);status(outcome);save.setEnabled(true);
+                    });
+                },"TeaKap-chat-save-settings").start();
+            }catch(JSONException e){status("Unable to prepare automatic replies.");}
         });
     }
 
@@ -407,3 +505,4 @@ final class ChatSupport {
         }
     }
 }
+
