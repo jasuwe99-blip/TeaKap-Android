@@ -357,7 +357,8 @@ final class ChatSupport {
     private static final class QuickReplyFields {
         final LinearLayout card;
         final EditText question,response;
-        QuickReplyFields(LinearLayout card,EditText question,EditText response){this.card=card;this.question=question;this.response=response;}
+        final String id;
+        QuickReplyFields(LinearLayout card,EditText question,EditText response,String id){this.card=card;this.question=question;this.response=response;this.id=id;}
     }
     private boolean mayEditQuickReplies(){
         String role=DeviceSession.load(activity).optString("role");
@@ -374,7 +375,7 @@ final class ChatSupport {
         count.setText("Quick replies ("+entries.size()+"/"+MAX_QUICK_REPLIES+")");
         addQuick.setEnabled(entries.size()<MAX_QUICK_REPLIES);
     }
-    private void addQuickReply(LinearLayout host,List<QuickReplyFields> entries,TextView count,Button addQuick,String label,String response){
+    private void addQuickReply(LinearLayout host,List<QuickReplyFields> entries,TextView count,Button addQuick,String label,String response,String id){
         if(entries.size()>=MAX_QUICK_REPLIES)return;
         LinearLayout card=col();
         card.setPadding(dp(12),dp(10),dp(12),dp(10));
@@ -393,7 +394,7 @@ final class ChatSupport {
         question.setHint("e.g. Follow up my order");question.setText(label);bindKeyboard(question);add(card,question);
         EditText answer=settingField(card,"Automatic response",500);
         answer.setHint("Enter the message sent automatically");answer.setText(response);
-        QuickReplyFields entry=new QuickReplyFields(card,question,answer);entries.add(entry);
+        QuickReplyFields entry=new QuickReplyFields(card,question,answer,id);entries.add(entry);
         remove.setOnClickListener(v->{entries.remove(entry);host.removeView(card);updateQuickCount(count,addQuick,entries);});
         updateQuickCount(count,addQuick,entries);
     }
@@ -408,12 +409,14 @@ final class ChatSupport {
         EditText welcome=settingField(editor,"Welcome message",500),online=settingField(editor,"Online reply",500),offline=settingField(editor,"Offline reply",500);
         if(!editGeneral)add(editor,text("Welcome, online and offline replies can only be changed by the owner.",12,GRAY,false));
         TextView count=text("Quick replies (0/8)",15,INK,true);add(editor,count);
-        add(editor,text("Set a question and its automatic response. A blank response uses the normal chat behavior.",12,GRAY,false));
+        add(editor,text("Set a question and its automatic response. Deleting a saved reply requires your own login PIN when you save.",12,GRAY,false));
         LinearLayout quickHost=col();add(editor,quickHost);
         List<QuickReplyFields> entries=new ArrayList<>();
+        Set<String> savedIds=new HashSet<>();
+        long[] settingsVersion={-1};
         Button addQuick=button("+ Add quick reply",()->{});add(editor,addQuick);
         addQuick.setOnClickListener(v->{
-            addQuickReply(quickHost,entries,count,addQuick,"","");
+            addQuickReply(quickHost,entries,count,addQuick,"","",UUID.randomUUID().toString());
             settingsScroll.post(()->{if(settingsScroll.isAttachedToWindow())settingsScroll.fullScroll(View.FOCUS_DOWN);});
         });
         Button save=button("Save automatic replies",()->{});save.setEnabled(false);add(body,save);configureInputWindow();
@@ -425,9 +428,13 @@ final class ChatSupport {
                 handler.post(()->{
                     if(!same(stamp,t))return;
                     welcome.setText(c.optString("welcome"));online.setText(c.optString("online_reply"));offline.setText(c.optString("offline_reply"));
-                    JSONArray q=c.optJSONArray("quick_replies");JSONObject responses=c.optJSONObject("quick_responses");
-                    if(q!=null)for(int i=0;i<q.length();i++){
-                        String label=q.optString(i);addQuickReply(quickHost,entries,count,addQuick,label,responses==null?"":responses.optString(label,""));
+                    JSONArray q=c.optJSONArray("quick_replies"),ids=c.optJSONArray("quick_reply_ids");JSONObject responses=c.optJSONObject("quick_responses");
+                    settingsVersion[0]=c.optLong("quick_settings_version",-1);
+                    if(q==null||ids==null||ids.length()!=q.length()||settingsVersion[0]<0){status("Unable to load secure reply settings. Reopen settings.");return;}
+                    for(int i=0;i<q.length();i++){
+                        String label=q.optString(i),id=ids.optString(i);
+                        if(!validUuid(id)||!savedIds.add(id)){status("Unable to load secure reply settings.");return;}
+                        addQuickReply(quickHost,entries,count,addQuick,label,responses==null?"":responses.optString(label,""),id);
                     }
                     setEditorEnabled(editor,true);
                     welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
@@ -437,32 +444,70 @@ final class ChatSupport {
         },"TeaKap-chat-settings").start();
         save.setOnClickListener(v->{
             if(!same(stamp,t)||!mayEditQuickReplies())return;
-            JSONArray q=new JSONArray();JSONObject responses=new JSONObject();Set<String> labels=new HashSet<>();
+            JSONArray q=new JSONArray(),ids=new JSONArray();JSONObject responses=new JSONObject();Set<String> labels=new HashSet<>(),nextIds=new HashSet<>();
             try{
                 for(QuickReplyFields entry:entries){
                     String label=entry.question.getText().toString().trim(),answer=entry.response.getText().toString().trim();
                     if(label.isEmpty()){status("Enter a question or delete the empty quick reply.");return;}
                     if(!labels.add(label)){status("Each quick reply must have a unique question.");return;}
-                    q.put(label);if(!answer.isEmpty())responses.put(label,answer);
+                    q.put(label);ids.put(entry.id);nextIds.add(entry.id);if(!answer.isEmpty())responses.put(label,answer);
                 }
                 String w=welcome.getText().toString().trim(),on=online.getText().toString().trim(),off=offline.getText().toString().trim();
                 if(editGeneral&&(w.isEmpty()||on.isEmpty()||off.isEmpty())){status("Enter all three general replies.");return;}
-                final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses);
+                final JSONObject args=new JSONObject().put("quick_replies",q).put("quick_responses",responses).put("quick_reply_ids",ids).put("quick_settings_version",settingsVersion[0]);
                 if(editGeneral)args.put("welcome",w).put("online_reply",on).put("offline_reply",off);
-                setEditorEnabled(editor,false);save.setEnabled(false);status("Saving…");
-                new Thread(()->{
-                    String result;
-                    try{request(t,"staff_quick_settings",args);result="Automatic replies saved.";}
-                    catch(Exception e){result="Unable to save automatic replies. Try again.";}
-                    final String outcome=result;
-                    handler.post(()->{
-                        if(!same(stamp,t))return;
-                        setEditorEnabled(editor,true);welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
-                        updateQuickCount(count,addQuick,entries);status(outcome);save.setEnabled(true);
-                    });
-                },"TeaKap-chat-save-settings").start();
+                PinAction submit=pinValue->{
+                    if(!same(stamp,t)||!mayEditQuickReplies())return;
+                    setEditorEnabled(editor,false);save.setEnabled(false);status("Saving…");
+                    new Thread(()->{
+                        String result;JSONObject saved=null;
+                        try{
+                            JSONObject payload=new JSONObject(args.toString());
+                            if(!pinValue.isEmpty())payload.put("pin",pinValue);
+                            saved=request(t,"staff_quick_settings",payload).getJSONObject("data");
+                            result="Automatic replies saved.";
+                        }catch(Exception e){
+                            result=e instanceof ApiException?e.getMessage():"Unable to save automatic replies. Try again.";
+                        }
+                        final String outcome=result;final JSONObject savedResult=saved;
+                        handler.post(()->{
+                            if(!same(stamp,t))return;
+                            if(savedResult!=null){
+                                settingsVersion[0]=savedResult.optLong("quick_settings_version",-1);
+                                savedIds.clear();savedIds.addAll(nextIds);
+                            }
+                            setEditorEnabled(editor,true);welcome.setEnabled(editGeneral);online.setEnabled(editGeneral);offline.setEnabled(editGeneral);
+                            updateQuickCount(count,addQuick,entries);status(outcome);save.setEnabled(settingsVersion[0]>=0);
+                        });
+                    },"TeaKap-chat-save-settings").start();
+                };
+                if(!nextIds.containsAll(savedIds))showDeletePin(submit);
+                else submit.accept("");
             }catch(JSONException e){status("Unable to prepare automatic replies.");}
         });
+    }
+
+    private interface PinAction { void accept(String pin); }
+    private void showDeletePin(PinAction onConfirm){
+        LinearLayout form=col();form.setPadding(dp(20),dp(10),dp(20),dp(4));
+        add(form,text("Enter the PIN used to log in to this account to delete the selected quick replies.",14,INK,false));
+        EditText pin=new EditText(activity);pin.setHint("Enter login PIN");
+        pin.setSingleLine(true);
+        pin.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16)});add(form,pin);
+        AlertDialog confirmation=new AlertDialog.Builder(activity).setTitle("Security PIN").setView(form)
+            .setNegativeButton("Cancel",null).setPositiveButton("Confirm",null).create();
+        confirmation.setOnDismissListener(d->pin.setText(""));
+        confirmation.setOnShowListener(d->{
+            confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                String value=pin.getText().toString();
+                if(value.isEmpty()){pin.setError("Enter your login PIN");return;}
+                pin.setText("");confirmation.dismiss();onConfirm.accept(value);
+            });
+            pin.requestFocus();
+            if(confirmation.getWindow()!=null)confirmation.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        });
+        confirmation.show();
     }
 
     /** Runs alongside, not inside, the existing order alarm request loop. */
