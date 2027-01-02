@@ -639,7 +639,10 @@ public class MainActivity extends Activity {
     boolean isPaid(JSONObject o){return "paid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean isUnpaid(JSONObject o){return "unpaid".equalsIgnoreCase(first(o,"payment_status"));}
     boolean canConfirmPayment(JSONObject o){return isUnpaid(o)&&Arrays.asList("pending","accepted","preparing","out_for_delivery").contains(liveStatus(o));}
-    boolean canEditFee(JSONObject o){return "owner".equals(cloudRole)&&canConfirmPayment(o);}
+    boolean canEditFee(JSONObject o){
+        return ("owner".equals(cloudRole)||"staff".equals(cloudRole))&&liveTab(o)>=0&&liveTab(o)<=3
+            &&(isPaid(o)||(isUnpaid(o)&&liveTab(o)<3));
+    }
     void liveMutation(JSONObject o,String action,JSONObject payload,int targetTab,Runnable after){
         if(!validLiveOrder(o))return;
         final int epoch=cloudEpoch;final String k=cloudKey,t=cloudToken;
@@ -657,6 +660,12 @@ public class MainActivity extends Activity {
                     startMonitor();
                     screen="Orders";tab=targetTab;render();
                     JSONObject updated=currentLiveOrder(id);
+                    if(updated!=null){
+                        for(int i=0;i<historyRows.length();i++){
+                            JSONObject row=historyRows.optJSONObject(i);
+                            if(row!=null&&id.equals(first(row,"id","order_id")))try{historyRows.put(i,updated);}catch(JSONException ignored){}
+                        }
+                    }
                     if(updated==null){toast("Website accepted the action. Order no longer in list.");return;}
                     toast("Website accepted the action. Order refreshed.");
                     if(after!=null)after.run();
@@ -689,7 +698,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     void editLiveFee(JSONObject o){
-        if(!canEditFee(o)||!validLiveOrder(o))return;
+        if(!canEditFee(o)||!isUnpaid(o)||!validLiveOrder(o))return;
         EditText e=new EditText(this);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         e.setText(first(o,"delivery_fee"));e.setSelectAllOnFocus(true);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Delivery fee (₱)").setMessage("Optional for delivery and walk-in orders. Leave blank or enter 0 for no fee. Only unpaid orders may be changed.")
@@ -712,17 +721,19 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).setPositiveButton("Payment received",(d,w)->liveMutation(o,"confirm_payment",new JSONObject(),Math.max(0,liveTab(o)),null)).show();
     }
     void editPaidDeliveryFee(JSONObject o){
-        if(!isPaid(o)||!"owner".equals(cloudRole)||!validLiveOrder(o))return;
+        if(!isPaid(o)||!canEditFee(o)||!validLiveOrder(o))return;
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         label(form,"Correct the recorded fee only if the corrected total matches the amount actually received or a refund has already been made. Sales and receipt totals will be corrected together.",14,GRAY,false);
-        EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");
-        EditText reason=new EditText(this);reason.setHint("Reason for correction");add(form,fee);add(form,reason);
+        EditText fee=new EditText(this);fee.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);fee.setText(first(o,"delivery_fee"));fee.setHint("Delivery fee (₱)");fee.setSelectAllOnFocus(true);
+        EditText reason=new EditText(this);reason.setHint("Reason for correction (optional)");add(form,fee);add(form,reason);
         AlertDialog d=new AlertDialog.Builder(this).setTitle("Correct Paid Delivery Fee").setView(form).setNegativeButton("Cancel",null).setPositiveButton("Review",null).create();
         d.setOnShowListener(v->d.getButton(-1).setOnClickListener(w->{
             try{
-                BigDecimal amount=new BigDecimal(fee.getText().toString().trim()).setScale(2,java.math.RoundingMode.UNNECESSARY);
+                String raw=fee.getText().toString().trim();
+                BigDecimal amount=new BigDecimal(raw.isEmpty()?"0":raw).setScale(2,java.math.RoundingMode.UNNECESSARY);
                 if(amount.signum()<0||amount.compareTo(new BigDecimal("999999"))>0)throw new IllegalArgumentException();
-                String why=reason.getText().toString().trim();if(why.length()<3||why.length()>300){reason.setError("Enter a reason (3–300 characters).");return;}
+                String why=reason.getText().toString().trim();if(why.isEmpty())why="Delivery fee edited in Android app";
+                if(why.length()<3||why.length()>300){reason.setError("Enter a reason (3–300 characters) or leave blank.");return;}
                 BigDecimal previous=new BigDecimal(first(o,"delivery_fee"));
                 if(amount.compareTo(previous)==0){fee.setError("Enter a different fee.");return;}
                 BigDecimal total=new BigDecimal(first(o,"subtotal")).add(amount);
@@ -834,20 +845,21 @@ public class MainActivity extends Activity {
         LinearLayout title=paymentCardHeader(o);
         title.setPadding(dp(20),dp(14),dp(16),dp(4));
         AlertDialog dlg=new AlertDialog.Builder(this).setCustomTitle(title).setView(sv).setNegativeButton("Close",null).create();
-        if(!historicalSearch&&liveTab(o)>=1&&liveTab(o)<=3){
+        if(liveTab(o)>=0&&liveTab(o)<=3){
             btn(body,"Add / Edit Delivery Fee (optional)",()->{
-                if(!"owner".equals(cloudRole)){
-                    dlg.dismiss();askCopyPin(o);return;
-                }
                 if(!cloudFresh){toast("Reconnect to update the delivery fee.");return;}
-                if(isPaid(o)){dlg.dismiss();editPaidDeliveryFee(o);}
-                else if(canEditFee(o)){dlg.dismiss();editLiveFee(o);}
-                else toast("This order's fee cannot be changed. Use Copy Order instead.");
+                JSONObject current=currentLiveOrder(first(o,"id","order_id"));
+                if(current==null){toast("Refresh orders before editing the delivery fee.");return;}
+                if(!canEditFee(current)){toast("This order's fee cannot be changed.");return;}
+                if(!validLiveOrder(current))return;
+                dlg.dismiss();
+                if(isPaid(current))editPaidDeliveryFee(current);
+                else editLiveFee(current);
             },false);
         }
         if(historicalSearch){
 
-            label(body,"Historical search result • read-only",14,GRAY,false);
+            label(body,"Historical search result • order status read-only",14,GRAY,false);
         }else if(cloudFresh){
             String status=liveStatus(o);
             if(status.equals("pending"))btn(body,"Accept Order",()->{dlg.dismiss();confirmLiveStatus(o,"accepted","Accept Order");},true);
